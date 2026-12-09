@@ -141,24 +141,24 @@ class Layout
             return [];
         }
 
+        // Each column's widest unwrapped line (its max-content width) and its longest word
+        // (its min-content width), padding included
         $natural  = array_fill(0, $columnCount, 0.0);
+        $minimum  = array_fill(0, $columnCount, 0.0);
         $explicit = array_fill(0, $columnCount, null);
 
         foreach ($grid->getRows() as $row) {
             foreach ($row['cells'] as $cell) {
-                $cellStyles = self::cellStyles($parser, $cell, $styles);
-                $fontObject = $parser->getDocument()->getFont($cellStyles['currentFont']);
-                $text       = self::cellText($cell, $cellStyles);
-                $width      = 0;
-                foreach (($cellStyles['whiteSpace'] == 'pre') ? $parser->splitPreLines($text) : [$text] as $line) {
-                    $width = max($width, ($line !== '') ? $fontObject->getStringWidth($line, $cellStyles['fontSize']) : 0);
-                }
-                $width     += $cellStyles['paddingLeft'] + $cellStyles['paddingRight'];
+                $cellStyles     = self::cellStyles($parser, $cell, $styles);
+                [$word, $line]  = self::contentWidths($parser, $cell, $cellStyles);
+                $padding        = $cellStyles['paddingLeft'] + $cellStyles['paddingRight'];
 
-                $perColumn = $width / $cell->getColSpan();
+                $perColumn = ($line + $padding) / $cell->getColSpan();
+                $minPerCol = ($word + $padding) / $cell->getColSpan();
                 for ($c = $cell->getCol(); $c < ($cell->getCol() + $cell->getColSpan()); $c++) {
                     if ($c < $columnCount) {
                         $natural[$c] = max($natural[$c], $perColumn);
+                        $minimum[$c] = max($minimum[$c], $minPerCol);
                     }
                 }
 
@@ -176,6 +176,7 @@ class Layout
 
         $explicitTotal    = 0.0;
         $naturalRemaining = 0.0;
+        $minimumRemaining = 0.0;
         $autoColumnCount  = 0;
 
         foreach ($natural as $i => $w) {
@@ -183,6 +184,7 @@ class Layout
                 $explicitTotal += $explicit[$i];
             } else {
                 $naturalRemaining += $w;
+                $minimumRemaining += $minimum[$i];
                 $autoColumnCount++;
             }
         }
@@ -196,18 +198,77 @@ class Layout
 
         $remainingWidth = max(0.0, $tableWidth - min($explicitTotal, $tableWidth));
 
+        // Auto columns, as a browser lays them out: if everything fits unwrapped, each gets its
+        // share of the width in proportion to its unwrapped width. Otherwise each gets at least its
+        // longest word, and the rest is shared in proportion to how much more each could use. If
+        // even the longest words don't fit, they're scaled down together.
         $widths = [];
         foreach ($natural as $i => $w) {
             if ($explicit[$i] !== null) {
                 $widths[$i] = $explicit[$i] * $explicitScale;
-            } else if ($naturalRemaining > 0) {
+            } else if (($naturalRemaining > 0) && ($naturalRemaining <= $remainingWidth)) {
                 $widths[$i] = ($w / $naturalRemaining) * $remainingWidth;
+            } else if (($minimumRemaining > 0) && ($minimumRemaining >= $remainingWidth)) {
+                $widths[$i] = ($minimum[$i] / $minimumRemaining) * $remainingWidth;
+            } else if ($naturalRemaining > 0) {
+                $growth     = $naturalRemaining - $minimumRemaining;
+                $widths[$i] = $minimum[$i] + (($growth > 0) ? (($w - $minimum[$i]) / $growth) * ($remainingWidth - $minimumRemaining) : 0);
             } else {
                 $widths[$i] = $remainingWidth / max(1, $autoColumnCount);
             }
         }
 
         return $widths;
+    }
+
+    /**
+     * A cell's longest word and widest unwrapped line, without padding - measured from the runs
+     * it's drawn as, so each word is measured in its own font (a <strong> in bold, say)
+     *
+     * @param  Parser $parser
+     * @param  Cell   $cell
+     * @param  array  $cellStyles
+     * @return array  [word, line]
+     */
+    protected static function contentWidths(Parser $parser, Cell $cell, array $cellStyles): array
+    {
+        $stream  = self::cellStream($parser, $cell, $cellStyles, 0.0, 0.0, PHP_INT_MAX, false);
+        $longest = 0.0;
+        $widest  = 0.0;
+        $word    = 0.0;
+        $line    = 0.0;
+        $space   = 0.0;
+
+        foreach ($stream->getTextStreams() as $run) {
+            if ($run['newLine']) {
+                $longest = max($longest, $word);
+                $widest  = max($widest, $line);
+                $word    = 0.0;
+                $line    = 0.0;
+                $space   = 0.0;
+            }
+            $font = $parser->getDocument()->getFont($run['font']);
+            foreach (explode(' ', $run['string']) as $k => $piece) {
+                // A space ends a word; it's only counted between words (a preformatted one always is)
+                if ($k > 0) {
+                    $longest = max($longest, $word);
+                    $word    = 0.0;
+                    if (!empty($run['preformatted'])) {
+                        $line += $font->getStringWidth(' ', $run['size']);
+                    } else if ($line > 0) {
+                        $space = $font->getStringWidth(' ', $run['size']);
+                    }
+                }
+                if ($piece !== '') {
+                    $width  = $font->getStringWidth($piece, $run['size']);
+                    $line  += $space + $width;
+                    $space  = 0.0;
+                    $word  += $width;
+                }
+            }
+        }
+
+        return [max($longest, $word), max($widest, $line)];
     }
 
     /**

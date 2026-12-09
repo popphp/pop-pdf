@@ -1561,6 +1561,18 @@ class Parser
             }
         }
 
+        // A line break at the very end of preformatted text doesn't start another line, as in a browser
+        if ($styles['whiteSpace'] == 'pre') {
+            $last = end($inlineNodes);
+            if ($last === false) {
+                if ($leadingText !== null) {
+                    $leadingText = (string)preg_replace('/(\r\n|\r|\n)\z/', '', $leadingText);
+                }
+            } else {
+                $inlineNodes[array_key_last($inlineNodes)] = $this->withoutFinalNewline($last) ?? $last;
+            }
+        }
+
         $hasBox = $this->hasBox($styles);
         if ($hasBox) {
             $this->openBox($styles);
@@ -1635,7 +1647,7 @@ class Parser
             new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2]),
             $styles['textAlign']
         );
-        if (!empty($leadingText)) {
+        if ((string)$leadingText !== '') {
             $this->addRunText($textStream, $leadingText, $styles);
         }
 
@@ -1825,7 +1837,8 @@ class Parser
             $styles['fontSize'],
             new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2])
         );
-        if (!empty($node->getNodeValue())) {
+        // Compared as a string - empty() would drop text that is exactly '0'
+        if ((string)$node->getNodeValue() !== '') {
             $this->addRunText($textStream, $node->getNodeValue(), $styles);
         }
         if ($node->hasChildNodes()) {
@@ -1912,7 +1925,7 @@ class Parser
             // A <br> has no text of its own - it's a line break, and the text after it is the next node
             if ($node->getNodeName() == 'br') {
                 $this->addRunText($textStream, (string)$node->getNodeValue(), $styles, true);
-            } else if (!empty($node->getNodeValue())) {
+            } else if ((string)$node->getNodeValue() !== '') {
                 $this->addRunText($textStream, $node->getNodeValue(), $styles);
             }
 
@@ -1952,6 +1965,41 @@ class Parser
         foreach ($this->splitPreLines($text) as $i => $line) {
             $stream->addText($line, $lineHeight, (($i > 0) || $newLine), true);
         }
+    }
+
+    /**
+     * A copy of a node with one line break taken off the end of its last text (nested in its last
+     * child, if it has children) - or null if its text doesn't end with one. The node itself, and
+     * the document it's in, are left as they are.
+     *
+     * @param  Child $node
+     * @return ?Child
+     */
+    protected function withoutFinalNewline(Child $node): ?Child
+    {
+        $children = $node->getChildNodes();
+        if (!empty($children)) {
+            $lastKey = array_key_last($children);
+            $last    = $this->withoutFinalNewline($children[$lastKey]);
+            if ($last === null) {
+                return null;
+            }
+            // Copies of the other children too - adding a child to the copy makes the copy its parent
+            $copy = clone $node;
+            $copy->removeChildren();
+            foreach ($children as $key => $child) {
+                $copy->addChild(($key === $lastKey) ? $last : clone $child);
+            }
+            return $copy;
+        }
+
+        $value = (string)$node->getNodeValue();
+        if (!preg_match('/(\r\n|\r|\n)\z/', $value)) {
+            return null;
+        }
+        $copy = clone $node;
+        $copy->setNodeValue((string)preg_replace('/(\r\n|\r|\n)\z/', '', $value));
+        return $copy;
     }
 
     /**
@@ -2634,7 +2682,7 @@ class Parser
                 $curString = $word;
             }
         }
-        if (!empty($curString)) {
+        if ($curString !== '') {
             $strings[] = $curString;
         }
 

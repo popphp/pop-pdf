@@ -462,8 +462,13 @@ class Stream
                 $curString = explode(' ', $str['string']);
 
                 foreach ($curString as $j => $string) {
-                    // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                    // With exact spacing, an empty word (a run's leading or trailing space) draws nothing - except a
+                    // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                     if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                        if ($this->isDrawnLeadingSpace($i, $j, $str, $this->currentX)) {
+                            $stream .= $this->showText(' ', $curFont);
+                            $this->currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                        }
                         continue;
                     }
                     $newX = $this->currentX + $curFont->getStringWidth($string, $fontSize);
@@ -478,23 +483,16 @@ class Stream
                     }
 
                     if (!isset($curString[$j + 1])) {
-                        if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
-                            ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
-                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
+                        // With exact spacing, the next run's leading space is its own - drawn in that run's font
+                        if (!$this->exactSpacing && isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
                             $string .= ' ';
                         }
                     } else {
                         $string .= ' ';
                     }
 
-                    if (($curFont instanceof Font) && $curFont->isCid()) {
-                        $stream .= "    <" . $curFont->stringToGidHex($string) . ">Tj\n";
-                    } else if (($curFont instanceof Font) && $curFont->isStandard()) {
-                        $curFont->requireGlyphCoverage($string);
-                        $stream .= "    (" . $this->encodeStandard($string, $curFont) . ")Tj\n";
-                    } else {
-                        $stream .= "    (" . Text::escape($string) . ")Tj\n";
-                    }
+                    $stream .= $this->showText($string, $curFont);
                     if ($curFont !== null) {
                         $this->currentX += $curFont->getStringWidth($string, $fontSize);
                     }
@@ -562,8 +560,12 @@ class Stream
             $curString = explode(' ', $str['string']);
 
             foreach ($curString as $j => $string) {
-                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing - except a
+                // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    if ($this->isDrawnLeadingSpace($i, $j, $str, $currentX)) {
+                        $currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                    }
                     continue;
                 }
                 $newX = ($curFont !== null) ? $currentX + $curFont->getStringWidth($string, $fontSize) : $currentX;
@@ -574,9 +576,9 @@ class Stream
                 }
 
                 if (!isset($curString[$j + 1])) {
-                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
-                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
-                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
+                    // With exact spacing, the next run's leading space is its own - drawn in that run's font
+                    if (!$this->exactSpacing && isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
                         $string .= ' ';
                     }
                 } else {
@@ -647,8 +649,12 @@ class Stream
             }
 
             foreach ($curString as $j => $string) {
-                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing - except a
+                // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    if ($this->isDrawnLeadingSpace($i, $j, $str, $currentX)) {
+                        $currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                    }
                     continue;
                 }
                 $width = ($curFont !== null) ? $curFont->getStringWidth($string, $fontSize) : 0;
@@ -672,9 +678,9 @@ class Stream
                 }
 
                 if (!isset($curString[$j + 1])) {
-                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
-                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
-                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
+                    // With exact spacing, the next run's leading space is its own - drawn in that run's font
+                    if (!$this->exactSpacing && isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
                         $string .= ' ';
                     }
                 } else {
@@ -794,8 +800,12 @@ class Stream
             $curString = explode(' ', $str['string']);
 
             foreach ($curString as $j => $string) {
-                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing - except a
+                // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    if ($this->isDrawnLeadingSpace($i, $j, $str, $this->currentX)) {
+                        $this->currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                    }
                     continue;
                 }
                 $newX = ($curFont !== null) ? $this->currentX + $curFont->getStringWidth($string, $fontSize) : $this->currentX;
@@ -810,9 +820,9 @@ class Stream
                 }
 
                 if (!isset($curString[$j + 1])) {
-                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
-                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
-                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
+                    // With exact spacing, the next run's leading space is its own - drawn in that run's font
+                    if (!$this->exactSpacing && isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
                         $string .= ' ';
                     }
                 } else {
@@ -833,6 +843,41 @@ class Stream
     }
 
     /**
+     * Whether a run's leading space is drawn, in the run's own font - with exact spacing, a space
+     * that starts a run belongs to that run's text, as in a browser. It isn't drawn at the start of
+     * a line, nor when the run before already ends with a space.
+     *
+     * @param  int   $i
+     * @param  int   $j
+     * @param  array $str
+     * @param  float $currentX
+     * @return bool
+     */
+    protected function isDrawnLeadingSpace(int $i, int $j, array $str, float $currentX): bool
+    {
+        return ($j === 0) && str_starts_with($str['string'], ' ') && ($currentX > $this->startX) &&
+            isset($this->streams[$i - 1]) && !str_ends_with($this->streams[$i - 1]['string'], ' ');
+    }
+
+    /**
+     * The operator that shows a string in the current font
+     *
+     * @param  string     $string
+     * @param  ?Font      $curFont
+     * @return string
+     */
+    protected function showText(string $string, ?Font $curFont): string
+    {
+        if (($curFont instanceof Font) && $curFont->isCid()) {
+            return "    <" . $curFont->stringToGidHex($string) . ">Tj\n";
+        } else if (($curFont instanceof Font) && $curFont->isStandard()) {
+            $curFont->requireGlyphCoverage($string);
+            return "    (" . $this->encodeStandard($string, $curFont) . ")Tj\n";
+        }
+        return "    (" . Text::escape($string) . ")Tj\n";
+    }
+
+    /**
      * Determine whether placing this word would overflow the horizontal edge
      *
      * Shared by hasOrphans(), getStream(), and measureHeight() so all three
@@ -843,12 +888,18 @@ class Stream
      * getStream() about where a page-spanning paragraph actually overflows,
      * silently dropping a block of words at the page boundary.
      *
+     * A word at the start of a line never wraps: wrapping it would only leave an empty line above it.
+     *
      * @param  float $currentX
      * @param  float $newX
      * @return bool
      */
     protected function overflowsEdgeX(float $currentX, float $newX): bool
     {
+        // A word at the start of a line stays on it, however wide - a new line has no more room
+        if ($currentX <= $this->startX) {
+            return false;
+        }
         return ($this->edgeX !== null) && (($currentX >= $this->edgeX) || ($newX >= $this->edgeX));
     }
 

@@ -1596,8 +1596,9 @@ shown small stays sharp.
 
 `<table>` elements are supported, including `colspan`/`rowspan`, and header rows (`<thead>`, or a row whose
 cells are all `<th>`) that automatically repeat if the table splits across a page break. Column widths are
-calculated from cell content, honoring an explicit CSS or HTML `width` first and distributing the remaining
-space proportionally across the rest.
+calculated from cell content, honoring an explicit CSS or HTML `width` first. The other columns share the rest
+as in a browser: no column is narrower than its longest word (measured in its own font, so bold text gets the
+room it needs), and the remaining space goes to the columns with the most text to fit.
 
 A cell's text is laid out like a paragraph's: bold, italic, `<code>` and links show in it, and links in cells are
 clickable. Cell text is left-aligned; `text-align` on a cell isn't applied. A block element inside a cell, such as

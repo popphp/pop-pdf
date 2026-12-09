@@ -403,4 +403,60 @@ class LayoutTest extends TestCase
         }
     }
 
+    /**
+     * Each cell's first baseline - from where its first word is drawn
+     */
+    protected function firstBaselines(\Pop\Pdf\Document $doc): array
+    {
+        $baselines = [];
+        foreach ($doc->getPage(1)->getTextStreams() as $stream) {
+            $boxes       = $stream->getRunBoxes(array_keys($stream->getTextStreams()), $doc->getFonts());
+            $baselines[] = round($boxes[0]['y'] + 0.2 * $boxes[0]['height'], 3);
+        }
+        return $baselines;
+    }
+
+    public function testColumnIsNeverNarrowerThanItsLongestWord()
+    {
+        $parser = new Parser();
+        $parser->parseCss('body { font-size: 10px; } td, th { border-width: 1px; padding: 4px; }');
+        $parser->parseHtml('<html><body><table><tr><th>Term</th><th>Required</th><th>What it means</th></tr>'
+            . '<tr><td><strong>Resource</strong></td><td>yes</td><td>' . str_repeat('An area of the API that permissions are given for. ', 4) . '</td></tr>'
+            . '<tr><td>Short</td><td>no</td><td>A cell.</td></tr></table></body></html>');
+        $doc   = $parser->process();
+        $bold  = new \Pop\Pdf\Document\Font('Arial,Bold');
+        $texts = $this->cellTexts($doc->getPage(1));
+        // Column 1 holds bold 'Resource', column 2 the bold 'Required' header - each plus its padding
+        $this->assertGreaterThanOrEqual($bold->getStringWidth('Resource', 10) + 8 - 0.001, $texts[1]['x'] - $texts[0]['x']);
+        $this->assertGreaterThanOrEqual($bold->getStringWidth('Required', 10) + 8 - 0.001, $texts[2]['x'] - $texts[1]['x']);
+
+        // Every cell in a row starts on the same line
+        $baselines = $this->firstBaselines($doc);
+        foreach ([[0, 1, 2], [3, 4, 5], [6, 7, 8]] as $row) {
+            $this->assertCount(1, array_unique(array_map(fn($i) => $baselines[$i], $row)));
+        }
+    }
+
+    public function testColumnsThatFitShareTheWidthInProportion()
+    {
+        // Nothing needs to wrap: each column gets the same share of its unwrapped width as before
+        $doc   = Parser::parseString('<table><tr><td>aa</td><td>aaaa</td></tr></table>')->process();
+        $texts = $this->cellTexts($doc->getPage(1));
+        $font  = new \Pop\Pdf\Document\Font('Arial');
+        $a     = $font->getStringWidth('aa', 12);
+        $b     = $font->getStringWidth('aaaa', 12);
+        $this->assertEqualsWithDelta(492 * $a / ($a + $b), $texts[1]['x'] - $texts[0]['x'], 0.5);
+    }
+
+    public function testColumnsTooWideForTheTableShareItByTheirLongestWords()
+    {
+        // Each column's longest word alone overflows the table: they're scaled down together
+        $doc   = Parser::parseString('<table><tr><td>' . str_repeat('w', 90) . ' w</td><td>' . str_repeat('w', 30) . ' w</td></tr></table>')->process();
+        $texts = $this->cellTexts($doc->getPage(1));
+        $font  = new \Pop\Pdf\Document\Font('Arial');
+        $a     = $font->getStringWidth(str_repeat('w', 90), 12);
+        $b     = $font->getStringWidth(str_repeat('w', 30), 12);
+        $this->assertEqualsWithDelta(492 * $a / ($a + $b), $texts[1]['x'] - $texts[0]['x'], 0.5);
+    }
+
 }

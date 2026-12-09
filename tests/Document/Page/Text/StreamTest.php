@@ -661,4 +661,73 @@ class StreamTest extends TestCase
         $this->assertSame('', self::drawnText($make(), $fonts));
     }
 
+    public function testWordWiderThanTheLineIsNotMovedDownALine()
+    {
+        $fonts = ['Arial' => new Font('Arial')];
+        $make  = function () {
+            // 40pt wide - 'Resourcefulness' alone is wider
+            $stream = new Page\Text\Stream(60, 700, 100, 60);
+            $stream->setCurrentStyle('Arial', 10);
+            $stream->addText('Resourcefulness is ok');
+            return $stream;
+        };
+        $out = $make()->getStream($fonts, ['Arial' => 'F1 0 R']);
+        // Drawn on the first line - no line break before it
+        $this->assertMatchesRegularExpression('/Tr\n    F1 10 Tf\n(    [^\n]*rg\n)?    \(Resourcefulness \)Tj/', $out);
+        // Two lines: the wide word, then 'is ok' - and measured as drawn
+        $this->assertSame(1, substr_count($out, ' Td'));
+        $this->assertEquals(20, $make()->measureHeight($fonts));
+        $boxes = $make()->getRunBoxes([0], $fonts);
+        $this->assertEqualsWithDelta(700 - 2, $boxes[0]['y'], 0.01);
+    }
+
+    public function testLeadingSpaceIsDrawnInItsOwnRunsFont()
+    {
+        $fonts = ['Arial' => new Font('Arial'), 'Courier' => new Font('Courier')];
+        $refs  = ['Arial' => 'F1 0 R', 'Courier' => 'F2 0 R'];
+        $make  = function () {
+            $stream = (new Page\Text\Stream(60, 700, 552, 60))->setExactSpacing();
+            foreach ([['Arial', 'the '], ['Courier', '404'], ['Arial', ' each, the '], ['Courier', '404'], ['Arial', ', end.']] as [$font, $text]) {
+                $stream->setCurrentStyle($font, 10);
+                $stream->addText($text);
+            }
+            return $stream;
+        };
+        $out = $make()->getStream($fonts, $refs);
+        // The code is drawn without a space; the space before 'each' is drawn in Arial, after the switch back
+        $this->assertStringContainsString("(404)Tj\n    F1 10 Tf\n    ( )Tj\n    (each, )Tj", $out);
+        $this->assertStringContainsString("(404)Tj\n    F1 10 Tf\n    (, )Tj", $out);
+        $this->assertSame('the 404 each, the 404, end.', self::drawnText($make(), $fonts));
+
+        // Measured the same way: 'each' starts one Arial space after the code
+        $boxes = $make()->getRunBoxes([1, 2], $fonts);
+        $codeRight = 60 + $fonts['Arial']->getStringWidth('the ', 10) + $fonts['Courier']->getStringWidth('404', 10);
+        $this->assertEqualsWithDelta($codeRight, $boxes[0]['x'] + $boxes[0]['width'] - $fonts['Arial']->getStringWidth(' each, the', 10), 0.01);
+    }
+
+    public function testLeadingSpaceIsNotDoubledOrDrawnAtALineStart()
+    {
+        $fonts = ['Arial' => new Font('Arial'), 'Courier' => new Font('Courier')];
+        // The run before already ends with a space
+        $stream = (new Page\Text\Stream(60, 700, 552, 60))->setExactSpacing();
+        $stream->setCurrentStyle('Arial', 10);
+        $stream->addText('a ');
+        $stream->setCurrentStyle('Courier', 10);
+        $stream->addText(' b');
+        $this->assertSame('a b', self::drawnText($stream, $fonts));
+
+        // A run that starts a line after a wrap draws no space at the line start
+        $make = function () {
+            $stream = (new Page\Text\Stream(60, 700, 100, 60))->setExactSpacing();
+            $stream->setCurrentStyle('Courier', 10);
+            $stream->addText('abcdef');
+            $stream->setCurrentStyle('Arial', 10);
+            $stream->addText(' word');
+            return $stream;
+        };
+        $out = $make()->getStream($fonts, ['Arial' => 'F1 0 R', 'Courier' => 'F2 0 R']);
+        $this->assertStringNotContainsString("Td\n    ( )Tj", $out);
+        $this->assertEquals(20, $make()->measureHeight($fonts));
+    }
+
 }

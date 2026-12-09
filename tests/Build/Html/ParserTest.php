@@ -2518,7 +2518,8 @@ class ParserTest extends TestCase
 
     public function testLongPreLineWrapsInsideTheBox()
     {
-        $doc = Parser::parseString('<pre>' . str_repeat('x', 200) . '</pre>')->process();
+        // One long source line of words (a single unbroken word can't wrap - it stays on its line)
+        $doc = Parser::parseString('<pre>' . str_repeat('xxxx ', 60) . '</pre>')->process();
         $stream = $doc->getPage(1)->getTextStreams()[0];
         $this->assertEquals(552, $stream->getEdgeX());
         $this->assertGreaterThan(13, $stream->measureHeight($doc->getFonts())); // more than one line
@@ -3119,10 +3120,12 @@ class ParserTest extends TestCase
             '<tr><td>Beta</td><td>Row</td></tr></table><p>After</p>')->process();
         // Each baseline sits a cell line's half leading (1) and font size (10) below its row's top
         $this->assertEqualsWithDelta([60, 701], $this->textStart($doc, 'Short'), 0.01);
-        $this->assertEqualsWithDelta([110.84588243906, 701], $this->textStart($doc, 'A much'), 0.01);
+        // The long column can't fit unwrapped, so the first gets its longest word and a share of the
+        // rest by how much more each could use: 56.46 of the 492 (worked out by hand from the widths)
+        $this->assertEqualsWithDelta([116.461571686518, 701], $this->textStart($doc, 'A much'), 0.01);
         // Rows are two of a cell's 12pt lines (1.2 x 10) tall
         $this->assertEqualsWithDelta([60, 677], $this->textStart($doc, 'Beta'), 0.01);
-        $this->assertEqualsWithDelta([110.84588243906, 677], $this->textStart($doc, 'Row'), 0.01);
+        $this->assertEqualsWithDelta([116.461571686518, 677], $this->textStart($doc, 'Row'), 0.01);
         $this->assertEqualsWithDelta([60, 630.8], $this->textStart($doc, 'After'), 0.01);
     }
 
@@ -3794,6 +3797,41 @@ class ParserTest extends TestCase
         // Where a heading starts on a fresh page: the top, whatever ended the page before
         $this->assertEquals($headingY('<p>Intro</p>'), $headingY($table));
         $this->assertEquals($headingY('<p>Intro</p>'), $headingY($table . '<p>After</p>'));
+    }
+
+    public function testTextThatIsZeroIsKept()
+    {
+        $cases = [
+            '<p>A <strong>0</strong> | <em>0</em> | <code>0</code> | <a href="https://example.com/">0</a> end.</p>' => 'A 0 | 0 | 0 | 0 end.',
+            '<p><code>0</code> if not</p>' => '0 if not',
+            '<p>0<b>x</b></p>'             => '0x',
+            '<p>0</p>'                     => '0',
+            '<table><tr><td><b>0</b> or <b>1</b></td></tr></table>' => '0 or 1',
+            '<ul><li><code>0</code> or 1</li></ul>' => '0 or 1',
+        ];
+        foreach ($cases as $html => $expected) {
+            $doc = Parser::parseString($html)->process();
+            $this->assertSame($expected, implode(' ', array_column($this->drawnLines($doc), 2)), $html);
+        }
+    }
+
+    public function testGetStringLinesKeepsAZero()
+    {
+        $this->assertSame(['0'], (new Parser())->getStringLines('0', 10, 40, new \Pop\Pdf\Document\Font('Arial')));
+    }
+
+    public function testFinalNewlineInPreAddsNoLine()
+    {
+        $afterY = fn(string $pre) => $this->textStart(Parser::parseString($pre . '<p>After</p>')->process(), 'After')[1];
+        $plain  = $afterY("<pre>a\nb</pre>");
+        foreach (["<pre>a\nb\n</pre>", "<pre><code>a\nb\n</code></pre>", "<pre>a <b>x\nb\n</b></pre>", "<pre>a\r\nb\r\n</pre>"] as $pre) {
+            $this->assertEquals($plain, $afterY($pre), json_encode($pre));
+        }
+        // Only the one final line break goes - a blank line before it stays
+        $this->assertEquals($plain - 13, $afterY("<pre>a\nb\n\n</pre>"));
+        // The <pre>'s source isn't changed
+        $doc = Parser::parseString("<pre>a\nb\n</pre><pre>a\nb\n</pre>")->process();
+        $this->assertCount(2, $doc->getPage(1)->getTextStreams()[1]->getTextStreams());
     }
 
 }
