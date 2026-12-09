@@ -3834,4 +3834,166 @@ class ParserTest extends TestCase
         $this->assertCount(2, $doc->getPage(1)->getTextStreams()[1]->getTextStreams());
     }
 
+    /**
+     * Every rectangle on a page, in drawing order (background paths, then paths), as
+     * ['x', 'bottom', 'right', 'top', 'width', 'height', 'type' => 'F' or 'S']
+     */
+    protected function pageRects(\Pop\Pdf\Document\Page $page): array
+    {
+        $rects = [];
+        foreach (array_merge($page->getBackgroundPaths(), $page->getPaths()) as $path) {
+            foreach ($path->getStreams() as $stream) {
+                if (isset($stream['points'][0]) && preg_match('/\] (\S+) (\S+) re\n(\S)/', $stream['stream'], $m)) {
+                    $x = (float)$stream['points'][0]['x'];
+                    $y = (float)$stream['points'][0]['y'];
+                    $rects[] = ['x' => $x, 'bottom' => $y, 'right' => $x + (float)$m[1], 'top' => $y + (float)$m[2],
+                        'width' => (float)$m[1], 'height' => (float)$m[2], 'type' => $m[3]];
+                }
+            }
+        }
+        return $rects;
+    }
+
+    /**
+     * The run boxes of the first run in a page's text streams whose string is a word
+     */
+    protected function wordBoxes(Document $doc, string $word, int $page = 1): array
+    {
+        foreach ($doc->getPage($page)->getTextStreams() as $stream) {
+            foreach ($stream->getTextStreams() as $key => $run) {
+                if (trim($run['string']) === $word) {
+                    return $stream->getRunBoxes([$key], $doc->getFonts());
+                }
+            }
+        }
+        return [];
+    }
+
+    protected static function arialWidth(string $text, int|float $size = 12): float
+    {
+        return (new \Pop\Pdf\Document\Font('Arial'))->getStringWidth($text, $size);
+    }
+
+    public function testInlineBackgroundPaintsABoxAroundItsText()
+    {
+        $doc   = Parser::parseString('<p>x <span style="background-color: #dff9f1; padding: 2px 4px;">GET</span> y</p>')->process();
+        $fills = array_values(array_filter($this->pageRects($doc->getPage(1)), fn($r) => $r['type'] == 'F'));
+        $this->assertCount(1, $fills);
+        $left = 60 + self::arialWidth('x ');
+        $this->assertEqualsWithDelta($left, $fills[0]['x'], 0.01);
+        $this->assertEqualsWithDelta(4 + self::arialWidth('GET') + 4, $fills[0]['width'], 0.01);
+        $this->assertEqualsWithDelta($left + 4, $this->wordBoxes($doc, 'GET')[0]['x'], 0.01);
+        // The text's run box, grown by the vertical padding
+        $text = $this->wordBoxes($doc, 'GET')[0];
+        $this->assertEqualsWithDelta($text['y'] - 2, $fills[0]['bottom'], 0.01);
+        $this->assertEqualsWithDelta($text['y'] + $text['height'] + 2, $fills[0]['top'], 0.01);
+    }
+
+    public function testInlineMarginSeparatesElements()
+    {
+        $doc = Parser::parseString('<p><span style="margin-right: 8px;">Request</span><span>bash</span></p>')->process();
+        $this->assertEqualsWithDelta(60 + self::arialWidth('Request') + 8, $this->wordBoxes($doc, 'bash')[0]['x'], 0.01);
+        $this->assertEmpty($this->pageRects($doc->getPage(1)));
+    }
+
+    public function testInlinePaddingWithoutBackgroundStillSpaces()
+    {
+        $doc = Parser::parseString('<p><span style="padding-left: 5px;">x</span></p>')->process();
+        $this->assertEqualsWithDelta(65, $this->wordBoxes($doc, 'x')[0]['x'], 0.01);
+        $this->assertEmpty($this->pageRects($doc->getPage(1)));
+    }
+
+    public function testInlineBorderIsStroked()
+    {
+        $doc   = Parser::parseString('<p><span style="border-width: 1px; border-color: #d8dfec; padding: 0 3px;">ab</span></p>')->process();
+        $rects = $this->pageRects($doc->getPage(1));
+        $this->assertCount(1, $rects);
+        $this->assertSame('S', $rects[0]['type']);
+        $this->assertEqualsWithDelta(1 + 3 + self::arialWidth('ab') + 3 + 1, $rects[0]['width'], 0.01);
+        $this->assertEqualsWithDelta(64, $this->wordBoxes($doc, 'ab')[0]['x'], 0.01);
+    }
+
+    public function testInlineBoxDoesNotChangeLineHeight()
+    {
+        $plain = $this->textStart(Parser::parseString('<p>a <span>b</span></p><p>After</p>')->process(), 'After')[1];
+        $boxed = $this->textStart(Parser::parseString('<p>a <span style="padding: 10px; background-color: #eeeeee;">b</span></p><p>After</p>')->process(), 'After')[1];
+        $this->assertEquals($plain, $boxed);
+    }
+
+    public function testWrappedInlineBoxGetsAPiecePerLine()
+    {
+        $doc   = Parser::parseString('<p>' . str_repeat('word ', 14) . '<span style="background-color: #eeeeee; padding: 0 6px;">'
+            . implode(' ', self::numberedLines(30, 'chip')) . '</span> end</p>')->process();
+        $fills = array_values(array_filter($this->pageRects($doc->getPage(1)), fn($r) => $r['type'] == 'F'));
+        $this->assertGreaterThanOrEqual(2, count($fills));
+        $text  = $this->wordBoxes($doc, implode(' ', self::numberedLines(30, 'chip')));
+        $this->assertCount(count($fills), $text);
+        // Padding-left before the first piece's text, padding-right after the last piece's; pieces between start at the line start
+        $this->assertEqualsWithDelta($text[0]['x'] - 6, $fills[0]['x'], 0.01);
+        $this->assertEqualsWithDelta(60, $fills[1]['x'], 0.01);
+        $last = count($fills) - 1;
+        $this->assertEqualsWithDelta($text[$last]['x'] + $text[$last]['width'] + 6, $fills[$last]['right'], 0.01);
+    }
+
+    public function testInlineBoxAcrossAPageBreak()
+    {
+        $doc = Parser::parseString(str_repeat('<p>Filler</p>', 16) . '<p><span style="background-color: #eeeeee; padding: 2px;">'
+            . str_repeat('boxed words ', 120) . '</span></p>')->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        foreach ([1, 2] as $page) {
+            $fills = array_filter($this->pageRects($doc->getPage($page)), fn($r) => $r['type'] == 'F');
+            $this->assertNotEmpty($fills, 'page ' . $page);
+            foreach ($fills as $fill) {
+                $this->assertGreaterThan(55, $fill['bottom'], 'page ' . $page);
+                $this->assertLessThan(714, $fill['top'], 'page ' . $page);
+            }
+        }
+    }
+
+    public function testNestedInlineBoxes()
+    {
+        $doc   = Parser::parseString('<p><span style="background-color: #eeeeee; padding: 0 4px;">x <code style="background-color: #dddddd; padding: 0 2px;">y</code></span></p>')->process();
+        $fills = array_values(array_filter($this->pageRects($doc->getPage(1)), fn($r) => $r['type'] == 'F'));
+        $this->assertCount(2, $fills);
+        // The outer box is painted first, and holds the inner one
+        $this->assertGreaterThan($fills[1]['width'], $fills[0]['width']);
+        $this->assertGreaterThanOrEqual($fills[0]['x'], $fills[1]['x']);
+        $this->assertLessThanOrEqual($fills[0]['right'] + 0.01, $fills[1]['right']);
+    }
+
+    public function testBoxedLinkAnnotationCoversItsPadding()
+    {
+        $doc   = Parser::parseString('<p><a href="https://example.com/" style="padding: 0 5px; background-color: #eeeeee;">go</a></p>')->process();
+        $fills = array_values(array_filter($this->pageRects($doc->getPage(1)), fn($r) => $r['type'] == 'F'));
+        $link  = $doc->getPage(1)->getAnnotations()[0];
+        $this->assertCount(1, $doc->getPage(1)->getAnnotations());
+        $this->assertEqualsWithDelta($fills[0]['x'], $link['x'], 0.01);
+        $this->assertEqualsWithDelta(5 + self::arialWidth('go') + 5, $link['annotation']->getWidth(), 0.01);
+    }
+
+    public function testSpacersKeepOneSpace()
+    {
+        $doc = Parser::parseString('<p><span style="margin-right: 8px;">Request</span> <span>bash</span></p>')->process();
+        $this->assertSame('Request bash', implode(' ', array_column($this->drawnLines($doc), 2)));
+        $this->assertEqualsWithDelta(60 + self::arialWidth('Request') + 8 + self::arialWidth(' '), $this->wordBoxes($doc, 'bash')[0]['x'], 0.01);
+    }
+
+    public function testSpacerBetweenTwoSpacesKeepsOneSpace()
+    {
+        foreach (['<p><span style="margin-right: 8px;">Request </span> bash</p>', '<p>Request <span style="margin-left: 8px;"> bash</span></p>'] as $html) {
+            $doc = Parser::parseString($html)->process();
+            $this->assertEqualsWithDelta(60 + self::arialWidth('Request ') + 8, $this->wordBoxes($doc, 'bash')[0]['x'], 0.01, $html);
+        }
+    }
+
+    public function testBlockElementsInAnInlineStreamGetNoInlineBox()
+    {
+        $doc = Parser::parseString('<table><tr><td>a<ul><li>b</li></ul><div style="background-color: #dddddd; padding: 10px;">c</div></td></tr></table>')->process();
+        foreach ($doc->getPage(1)->getTextStreams() as $stream) {
+            foreach ($stream->getTextStreams() as $run) {
+                $this->assertArrayNotHasKey('space', $run);
+            }
+        }
+    }
+
 }

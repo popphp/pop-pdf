@@ -459,4 +459,23 @@ class LayoutTest extends TestCase
         $this->assertEqualsWithDelta(492 * $a / ($a + $b), $texts[1]['x'] - $texts[0]['x'], 0.5);
     }
 
+    public function testCellWithAChipIsSizedForIt()
+    {
+        $doc   = Parser::parseString('<table><tr><td style="background-color: #fafafa;"><span style="padding: 0 10px; background-color: #dff9f1;">GET</span></td><td>'
+            . str_repeat('A long description that has to wrap in its cell. ', 6) . '</td></tr></table>')->process();
+        $font  = new \Pop\Pdf\Document\Font('Arial');
+        $texts = $this->cellTexts($doc->getPage(1));
+        $this->assertGreaterThanOrEqual($font->getStringWidth('GET', 10) + 20 - 0.001, $texts[1]['x'] - $texts[0]['x']);
+        // The chip is painted after (on top of) its cell's background
+        $boxes = $this->cellBoxes($doc->getPage(1));
+        $chip  = null;
+        foreach ($boxes as $i => $box) {
+            if (abs(($box['right'] - $box['x']) - ($font->getStringWidth('GET', 10) + 20)) < 0.01) {
+                $chip = $i;
+            }
+        }
+        $this->assertNotNull($chip);
+        $this->assertGreaterThan(0, $chip);
+    }
+
 }

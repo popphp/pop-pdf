@@ -40,8 +40,7 @@ class Pdf
     public static function writeToFile(Document $document, string $filename = 'pop.pdf'): void
     {
         $compiler = new Build\Compiler();
-        $compiler->finalize($document);
-        file_put_contents($filename, $compiler->getOutput());
+        $compiler->finalizeToFile($document, $filename);
     }
 
     /**
@@ -60,18 +59,28 @@ class Pdf
         $headers['Content-type']        = 'application/pdf';
         $headers['Content-disposition'] = (($forceDownload) ? 'attachment; ' : null) . 'filename=' . $filename;
 
-        $compiler = new Build\Compiler();
-        $compiler->finalize($document);
-
-        // Send the headers and output the PDF
-        if (!headers_sent()) {
+        // Send the headers, then write the PDF straight to the output
+        $sendHeaders = !headers_sent();
+        if ($sendHeaders) {
             header('HTTP/1.1 200 OK');
             foreach ($headers as $name => $value) {
                 header($name . ': ' . $value);
             }
         }
 
-        echo $compiler->getOutput();
+        $compiler = new Build\Compiler();
+        try {
+            $compiler->finalizeToFile($document, 'php://output');
+        } catch (\Throwable $e) {
+            // A document that fails to compile has written nothing yet - take the PDF headers back
+            // so the application's own error response isn't sent as a PDF
+            if ($sendHeaders && !headers_sent()) {
+                foreach (array_keys($headers) as $name) {
+                    header_remove($name);
+                }
+            }
+            throw $e;
+        }
     }
 
     /**

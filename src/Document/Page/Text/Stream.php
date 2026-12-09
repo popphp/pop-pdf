@@ -292,6 +292,32 @@ class Stream
     }
 
     /**
+     * Add horizontal space with no text - a spacer run, such as an inline element's padding or margin
+     *
+     * A spacer that goes with the next word ($withNext) moves to the next line with it if that word
+     * wraps, and counts in its wrap check; one that goes with the previous word never starts a line.
+     *
+     * @param  float $width
+     * @param  bool  $withNext
+     * @return Stream
+     */
+    public function addSpace(float $width, bool $withNext = true): Stream
+    {
+        if ($width > 0) {
+            $this->streams[] = [
+                'string'       => '',
+                'y'            => null,
+                'newLine'      => false,
+                'preformatted' => false,
+                'space'        => $width,
+                'withNext'     => $withNext,
+            ];
+        }
+
+        return $this;
+    }
+
+    /**
      * Set the current style
      *
      * @param  string                $font
@@ -434,6 +460,8 @@ class Stream
             }
         } else {
             $stream  = "\nBT\n    {$fontReference} {$fontSize} Tf\n    1 0 0 1 {$this->currentX} {$this->currentY} Tm\n    0 Tc 0 Tw 0 Tr\n";
+            // Spacers waiting for the next word, as [key, width] (see addSpace())
+            $pending = [];
 
             foreach ($this->streams as $i => $str) {
                 if (isset($this->styles[$i]) && !empty($this->styles[$i]['font']) && isset($fontReferences[$this->styles[$i]['font']])) {
@@ -448,6 +476,8 @@ class Stream
                 }
 
                 if ($str['newLine']) {
+                    $stream           .= $this->spaceOperator($this->pendingWidth($pending), $fontSize);
+                    $pending           = [];
                     $nextY             = ($str['y'] !== null) ? $str['y'] : $fontSize;
                     $this->currentX    = $this->startX;
                     $this->currentY   -= $nextY;
@@ -459,6 +489,19 @@ class Stream
                     $stream           .= "    0 -" . $nextY . " Td\n";
                 }
 
+                // A spacer: held for the next word, or (going with the previous word) moved past now
+                if (isset($str['space'])) {
+                    if ($str['withNext']) {
+                        $pending[] = [$i, $str['space']];
+                    } else {
+                        $width           = $this->pendingWidth($pending) + $str['space'];
+                        $pending         = [];
+                        $stream         .= $this->spaceOperator($width, $fontSize);
+                        $this->currentX += $width;
+                    }
+                    continue;
+                }
+
                 $curString = explode(' ', $str['string']);
 
                 foreach ($curString as $j => $string) {
@@ -466,12 +509,14 @@ class Stream
                     // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                     if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
                         if ($this->isDrawnLeadingSpace($i, $j, $str, $this->currentX)) {
-                            $stream .= $this->showText(' ', $curFont);
-                            $this->currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                            $width           = $this->pendingWidth($pending);
+                            $pending         = [];
+                            $stream         .= $this->spaceOperator($width, $fontSize) . $this->showText(' ', $curFont);
+                            $this->currentX += $width + (($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0);
                         }
                         continue;
                     }
-                    $newX = $this->currentX + $curFont->getStringWidth($string, $fontSize);
+                    $newX = $this->currentX + $this->pendingWidth($pending) + $curFont->getStringWidth($string, $fontSize);
                     if ($this->overflowsEdgeX($this->currentX, $newX)) {
                         $nextY             = ($str['y'] !== null) ? $str['y'] : $fontSize;
                         $stream           .= "    0 -" . $nextY . " Td\n";
@@ -481,6 +526,11 @@ class Stream
                             break;
                         }
                     }
+                    // Spacers held for this word go where it does
+                    $width           = $this->pendingWidth($pending);
+                    $pending         = [];
+                    $stream         .= $this->spaceOperator($width, $fontSize);
+                    $this->currentX += $width;
 
                     if (!isset($curString[$j + 1])) {
                         // With exact spacing, the next run's leading space is its own - drawn in that run's font
@@ -498,9 +548,13 @@ class Stream
                     }
                 }
                 if (($this->edgeY !== null) && ($this->currentY <= $this->edgeY) && ($this->currentX == $this->startX)) {
-                    $this->orphanIndex = [$i, $j];
+                    // Spacers held for the word that didn't fit go to the next page with it
+                    $this->orphanIndex = !empty($pending) ? [$pending[0][0], 0] : [$i, $j];
                     break;
                 }
+            }
+            if (empty($this->orphanIndex)) {
+                $stream .= $this->spaceOperator($this->pendingWidth($pending), $fontSize);
             }
         }
 
@@ -544,6 +598,7 @@ class Stream
         }
 
         $totalHeight = (float) $fontSize;
+        $pending     = [];
 
         foreach ($this->streams as $i => $str) {
             if (isset($this->styles[$i]) && !empty($this->styles[$i]['font'])) {
@@ -553,8 +608,20 @@ class Stream
             }
 
             if ($str['newLine']) {
+                $pending      = [];
                 $totalHeight += ($str['y'] !== null) ? $str['y'] : $fontSize;
                 $currentX     = $this->startX;
+            }
+
+            // A spacer: held for the next word, or (going with the previous word) moved past now
+            if (isset($str['space'])) {
+                if ($str['withNext']) {
+                    $pending[] = [$i, $str['space']];
+                } else {
+                    $currentX += $this->pendingWidth($pending) + $str['space'];
+                    $pending   = [];
+                }
+                continue;
             }
 
             $curString = explode(' ', $str['string']);
@@ -564,16 +631,20 @@ class Stream
                 // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
                     if ($this->isDrawnLeadingSpace($i, $j, $str, $currentX)) {
-                        $currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                        $currentX += $this->pendingWidth($pending) + (($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0);
+                        $pending   = [];
                     }
                     continue;
                 }
-                $newX = ($curFont !== null) ? $currentX + $curFont->getStringWidth($string, $fontSize) : $currentX;
+                $newX = $currentX + $this->pendingWidth($pending) +
+                    (($curFont !== null) ? $curFont->getStringWidth($string, $fontSize) : 0);
 
                 if ($this->overflowsEdgeX($currentX, $newX)) {
                     $totalHeight += ($str['y'] !== null) ? $str['y'] : $fontSize;
                     $currentX     = $this->startX;
                 }
+                $currentX += $this->pendingWidth($pending);
+                $pending   = [];
 
                 if (!isset($curString[$j + 1])) {
                     // With exact spacing, the next run's leading space is its own - drawn in that run's font
@@ -615,6 +686,7 @@ class Stream
         $curFont  = null;
         $boxes    = [];
         $box      = null;
+        $pending  = [];
 
         foreach ($this->styles as $style) {
             if (!empty($style['font'])) {
@@ -632,6 +704,8 @@ class Stream
             }
 
             if ($str['newLine']) {
+                $box       = $this->placeSpacers($pending, $keys, $boxes, $box, $currentX, $currentY, $fontSize);
+                $pending   = [];
                 $box       = $this->closeRunBox($boxes, $box);
                 $currentX  = $this->startX;
                 $currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
@@ -639,6 +713,16 @@ class Stream
                 if (($this->edgeY !== null) && ($currentY <= $this->edgeY)) {
                     break;
                 }
+            }
+
+            // A spacer: held for the next word, or (going with the previous word) moved past now
+            if (isset($str['space'])) {
+                $pending[] = [$i, $str['space']];
+                if (!$str['withNext']) {
+                    $box     = $this->placeSpacers($pending, $keys, $boxes, $box, $currentX, $currentY, $fontSize);
+                    $pending = [];
+                }
+                continue;
             }
 
             $inRun     = in_array($i, $keys, true);
@@ -653,19 +737,30 @@ class Stream
                 // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
                     if ($this->isDrawnLeadingSpace($i, $j, $str, $currentX)) {
+                        $box       = $this->placeSpacers($pending, $keys, $boxes, $box, $currentX, $currentY, $fontSize);
+                        $pending   = [];
+                        if (!$inRun) {
+                            $box = $this->closeRunBox($boxes, $box);
+                        }
                         $currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
                     }
                     continue;
                 }
                 $width = ($curFont !== null) ? $curFont->getStringWidth($string, $fontSize) : 0;
 
-                if ($this->overflowsEdgeX($currentX, $currentX + $width)) {
+                if ($this->overflowsEdgeX($currentX, $currentX + $this->pendingWidth($pending) + $width)) {
                     $box       = $this->closeRunBox($boxes, $box);
                     $currentX  = $this->startX;
                     $currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
                     if (($this->edgeY !== null) && ($currentY <= $this->edgeY)) {
                         return $boxes;
                     }
+                }
+                // Spacers held for this word go where it does
+                $box     = $this->placeSpacers($pending, $keys, $boxes, $box, $currentX, $currentY, $fontSize);
+                $pending = [];
+                if (!$inRun) {
+                    $box = $this->closeRunBox($boxes, $box);
                 }
 
                 if ($inRun && ($string !== '')) {
@@ -693,10 +788,12 @@ class Stream
             }
             // The stream stops drawing at a line start past edgeY, as getStream() does
             if (($this->edgeY !== null) && ($currentY <= $this->edgeY) && ($currentX == $this->startX)) {
+                $pending = [];
                 break;
             }
         }
 
+        $box = $this->placeSpacers($pending, $keys, $boxes, $box, $currentX, $currentY, $fontSize);
         $this->closeRunBox($boxes, $box);
 
         return $boxes;
@@ -766,6 +863,7 @@ class Stream
     {
         $this->currentX = $this->startX;
         $this->currentY = $this->startY;
+        $pending        = [];
         $fontName       = null;
         $fontSize       = null;
         $curFont        = null;
@@ -789,12 +887,24 @@ class Stream
 
             // A run on a new line moves down a line - at or past edgeY, the stream stops before it
             if ($str['newLine']) {
+                $pending         = [];
                 $this->currentX  = $this->startX;
                 $this->currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
                 if (($this->edgeY !== null) && ($this->currentY <= $this->edgeY)) {
                     $this->orphanIndex = [$i, 0];
                     break;
                 }
+            }
+
+            // A spacer: held for the next word, or (going with the previous word) moved past now
+            if (isset($str['space'])) {
+                if ($str['withNext']) {
+                    $pending[] = [$i, $str['space']];
+                } else {
+                    $this->currentX += $this->pendingWidth($pending) + $str['space'];
+                    $pending         = [];
+                }
+                continue;
             }
 
             $curString = explode(' ', $str['string']);
@@ -804,11 +914,13 @@ class Stream
                 // run's leading space between words, drawn in the run's own font (see isDrawnLeadingSpace())
                 if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
                     if ($this->isDrawnLeadingSpace($i, $j, $str, $this->currentX)) {
-                        $this->currentX += ($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0;
+                        $this->currentX += $this->pendingWidth($pending) + (($curFont !== null) ? $curFont->getStringWidth(' ', $fontSize) : 0);
+                        $pending         = [];
                     }
                     continue;
                 }
-                $newX = ($curFont !== null) ? $this->currentX + $curFont->getStringWidth($string, $fontSize) : $this->currentX;
+                $newX = $this->currentX + $this->pendingWidth($pending) +
+                    (($curFont !== null) ? $curFont->getStringWidth($string, $fontSize) : 0);
 
                 if ($this->overflowsEdgeX($this->currentX, $newX)) {
                     $nextY             = ($str['y'] !== null) ? $str['y'] : $fontSize;
@@ -818,6 +930,8 @@ class Stream
                         break;
                     }
                 }
+                $this->currentX += $this->pendingWidth($pending);
+                $pending         = [];
 
                 if (!isset($curString[$j + 1])) {
                     // With exact spacing, the next run's leading space is its own - drawn in that run's font
@@ -834,12 +948,72 @@ class Stream
                 }
             }
             if (($this->edgeY !== null) && ($this->currentY <= $this->edgeY) && ($this->currentX == $this->startX)) {
-                $this->orphanIndex = [$i, $j];
+                // Spacers held for the word that didn't fit go to the next page with it
+                $this->orphanIndex = !empty($pending) ? [$pending[0][0], 0] : [$i, $j];
                 break;
             }
         }
 
         return (!empty($this->orphanIndex));
+    }
+
+    /**
+     * The total width of held spacers, as [key, width] pairs
+     *
+     * @param  array $pending
+     * @return float
+     */
+    protected function pendingWidth(array $pending): float
+    {
+        return (float)array_sum(array_column($pending, 1));
+    }
+
+    /**
+     * The operator that moves the text position right by a width without drawing - '' for none
+     *
+     * @param  float     $width
+     * @param  int|float $fontSize
+     * @return string
+     */
+    protected function spaceOperator(float $width, int|float $fontSize): string
+    {
+        if (($width <= 0) || ($fontSize <= 0)) {
+            return '';
+        }
+        $adjust = rtrim(rtrim(sprintf('%.3F', -$width * 1000 / $fontSize), '0'), '.');
+        return "    [{$adjust}] TJ\n";
+    }
+
+    /**
+     * Move past spacers in getRunBoxes() - a spacer in the requested keys is part of the box
+     * (starting one if none is open), one outside closes it
+     *
+     * @param  array     $pending
+     * @param  array     $keys
+     * @param  array     $boxes
+     * @param  ?array    $box
+     * @param  float     $currentX
+     * @param  float     $currentY
+     * @param  int|float $fontSize
+     * @return ?array
+     */
+    protected function placeSpacers(
+        array $pending, array $keys, array &$boxes, ?array $box, float &$currentX, float $currentY, int|float $fontSize
+    ): ?array
+    {
+        foreach ($pending as [$key, $width]) {
+            if (in_array($key, $keys, true)) {
+                if ($box === null) {
+                    $box = ['x' => $currentX, 'right' => $currentX + $width, 'baseline' => $currentY, 'size' => $fontSize];
+                } else {
+                    $box['right'] = $currentX + $width;
+                }
+            } else {
+                $box = $this->closeRunBox($boxes, $box);
+            }
+            $currentX += $width;
+        }
+        return $box;
     }
 
     /**
@@ -855,8 +1029,13 @@ class Stream
      */
     protected function isDrawnLeadingSpace(int $i, int $j, array $str, float $currentX): bool
     {
+        // A spacer has no text - the space before it is in the run before that
+        $prev = $i - 1;
+        while (isset($this->streams[$prev]['space'])) {
+            $prev--;
+        }
         return ($j === 0) && str_starts_with($str['string'], ' ') && ($currentX > $this->startX) &&
-            isset($this->streams[$i - 1]) && !str_ends_with($this->streams[$i - 1]['string'], ' ');
+            isset($this->streams[$prev]) && !str_ends_with($this->streams[$prev]['string'], ' ');
     }
 
     /**

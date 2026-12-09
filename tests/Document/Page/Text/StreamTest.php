@@ -730,4 +730,103 @@ class StreamTest extends TestCase
         $this->assertEquals(20, $make()->measureHeight($fonts));
     }
 
+    public function testSpacerMovesTheNextWordRight()
+    {
+        $fonts  = ['Arial' => new Font('Arial')];
+        $make   = function () {
+            $stream = (new Page\Text\Stream(60, 700, 552, 60))->setExactSpacing();
+            $stream->setCurrentStyle('Arial', 10);
+            $stream->addText('a');
+            $stream->addSpace(8, false);
+            $stream->addText('b');
+            return $stream;
+        };
+        $this->assertStringContainsString("(a)Tj\n    [-800] TJ\n    (b)Tj", $make()->getStream($fonts, ['Arial' => 'F1 0 R']));
+        $this->assertEqualsWithDelta(60 + $fonts['Arial']->getStringWidth('a', 10) + 8, $make()->getRunBoxes([2], $fonts)[0]['x'], 0.001);
+    }
+
+    public function testBeforeSpacerWrapsWithItsWord()
+    {
+        $fonts = ['Arial' => new Font('Arial')];
+        $make  = function () use ($fonts) {
+            // 'xxxx' fits, but 'xxxx' + 20 + 'yy' doesn't
+            $stream = (new Page\Text\Stream(60, 700, 60 + $fonts['Arial']->getStringWidth('xxxx', 10) + 25, 60))->setExactSpacing();
+            $stream->setCurrentStyle('Arial', 10);
+            $stream->addText('xxxx');
+            $stream->addSpace(20);
+            $stream->addText('yy');
+            return $stream;
+        };
+        $out = $make()->getStream($fonts, ['Arial' => 'F1 0 R']);
+        $this->assertStringContainsString("(xxxx)Tj\n    0 -10 Td\n    [-2000] TJ\n    (yy)Tj", $out);
+        $box = $make()->getRunBoxes([2], $fonts)[0];
+        $this->assertEqualsWithDelta(80, $box['x'], 0.001);
+        $this->assertEqualsWithDelta(690 - 2, $box['y'], 0.001);
+        $this->assertEquals(20, $make()->measureHeight($fonts));
+    }
+
+    public function testAfterSpacerNeverStartsALine()
+    {
+        $fonts = ['Arial' => new Font('Arial')];
+        $make  = function () use ($fonts) {
+            $stream = (new Page\Text\Stream(60, 700, 60 + $fonts['Arial']->getStringWidth('xxxx', 10) + 5, 60))->setExactSpacing();
+            $stream->setCurrentStyle('Arial', 10);
+            $stream->addText('xxxx');
+            $stream->addSpace(20, false);
+            $stream->addText('yy');
+            return $stream;
+        };
+        $out = $make()->getStream($fonts, ['Arial' => 'F1 0 R']);
+        // The spacer stays on the first line; only 'yy' moves down
+        $this->assertStringContainsString("(xxxx)Tj\n    [-2000] TJ\n    0 -10 Td\n    (yy)Tj", $out);
+        $this->assertEquals(20, $make()->measureHeight($fonts));
+        $this->assertEqualsWithDelta(60, $make()->getRunBoxes([2], $fonts)[0]['x'], 0.001);
+    }
+
+    public function testSpacerInRangeExtendsTheBox()
+    {
+        $fonts  = ['Arial' => new Font('Arial')];
+        $stream = (new Page\Text\Stream(60, 700, 552, 60))->setExactSpacing();
+        $stream->setCurrentStyle('Arial', 10);
+        $stream->addText('a ');
+        $stream->addSpace(4);
+        $stream->addText('x');
+        $stream->addSpace(4, false);
+        $x = $fonts['Arial']->getStringWidth('x', 10);
+        $all = $stream->getRunBoxes([1, 2, 3], $fonts);
+        $this->assertCount(1, $all);
+        $this->assertEqualsWithDelta(4 + $x + 4, $all[0]['width'], 0.001);
+        $this->assertEqualsWithDelta(60 + $fonts['Arial']->getStringWidth('a ', 10), $all[0]['x'], 0.001);
+        $this->assertEqualsWithDelta($x, $stream->getRunBoxes([2], $fonts)[0]['width'], 0.001);
+    }
+
+    public function testSpacersAgreeAcrossLayoutMethods()
+    {
+        $fonts = ['Arial' => new Font('Arial')];
+        $make  = function () {
+            $stream = (new Page\Text\Stream(60, 700, 160, 640))->setExactSpacing();
+            $stream->setCurrentStyle('Arial', 10);
+            for ($i = 1; $i <= 12; $i++) {
+                $stream->addText('word' . $i . ' ');
+                $stream->addSpace(6);
+                $stream->addText('chip' . $i);
+                $stream->addSpace(6, false);
+                $stream->addText(' ');
+            }
+            return $stream;
+        };
+        $checked = $make();
+        $this->assertTrue($checked->hasOrphans($fonts));
+        $drawn = $make();
+        $drawn->getStream($fonts, ['Arial' => 'F1 0 R']);
+        $this->assertTrue($drawn->hasOrphanIndex());
+        $this->assertEquals($checked->getOrphanStream()->getTextStreams(), $drawn->getOrphanStream()->getTextStreams());
+        // A chip that moves to the next page takes its before spacer with it
+        $first = $make();
+        $first->hasOrphans($fonts);
+        $runs  = $first->getOrphanStream()->getTextStreams();
+        $lead  = $runs[array_key_first($runs)];
+        $this->assertTrue(isset($lead['space']) || !str_starts_with($lead['string'], 'chip'));
+    }
+
 }

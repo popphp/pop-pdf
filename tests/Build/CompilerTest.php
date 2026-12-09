@@ -2459,4 +2459,200 @@ class CompilerTest extends TestCase
         $this->compileWithBookmarks($doc);
     }
 
+    /**
+     * A document with text, a path, an image and a link - for comparing the two ways of writing it
+     */
+    private static function mixedDocument(): Document
+    {
+        $document = new Document();
+        $document->addFont(Font::ARIAL);
+        $page = new Page(Page::LETTER);
+        $page->addText(new Page\Text('Written straight to the file', 12), Font::ARIAL, 50, 742);
+        $path = new Page\Path(Page\Path::FILL);
+        $path->drawRectangle(50, 600, 100, 50);
+        $page->addPath($path);
+        $page->addImage(Document\Page\Image::createImageFromFile(__DIR__ . '/../tmp/images/multi-idat.png'), 50, 400);
+        $page->addUrl(new Page\Annotation\Url(100, 20, 'https://example.com/'), 50, 700);
+        $document->addPage($page);
+        return $document;
+    }
+
+    private static function withoutId(string $pdf): string
+    {
+        return (string)preg_replace('/\/ID\[<[0-9a-f]+><[0-9a-f]+>\]/', '/ID[]', $pdf);
+    }
+
+    public function testFinalizeToFileWritesTheSamePdf()
+    {
+        $file = tempnam(sys_get_temp_dir(), 'pop_pdf_ftf_') . '.pdf';
+        (new Compiler())->finalizeToFile(self::mixedDocument(), $file);
+        $compiler = new Compiler();
+        $compiler->finalize(self::mixedDocument());
+
+        $this->assertSame(self::withoutId($compiler->getOutput()), self::withoutId((string)file_get_contents($file)));
+        $this->assertEquals(1, Pdf\Pdf::importFromFile($file)->getNumberOfPages());
+        $this->assertStringContainsString('Written straight to the file', Pdf\Pdf::extractTextFromFile($file));
+        unlink($file);
+    }
+
+    public function testFinalizeToFileLeavesNoOutputString()
+    {
+        $file     = tempnam(sys_get_temp_dir(), 'pop_pdf_ftf_') . '.pdf';
+        $compiler = new Compiler();
+        $compiler->finalizeToFile(self::mixedDocument(), $file);
+        $this->assertSame('', $compiler->getOutput());
+        unlink($file);
+    }
+
+    public function testFinalizeToFileEncrypted()
+    {
+        if ((shell_exec('which qpdf') === null) || (shell_exec('which pdfinfo') === null)) {
+            $this->markTestSkipped('qpdf and poppler-utils are required for this test.');
+        }
+        foreach ([Document\Security::AES_128, Document\Security::AES_256] as $algorithm) {
+            $document = self::mixedDocument();
+            $document->setSecurity(new Document\Security('12user34', null, null, $algorithm));
+            $file = tempnam(sys_get_temp_dir(), 'pop_pdf_ftf_') . '.pdf';
+            (new Compiler())->finalizeToFile($document, $file);
+
+            exec('qpdf --check --password=12user34 ' . escapeshellarg($file) . ' 2>&1', $check, $status);
+            $info = (string)shell_exec('pdfinfo -upw 12user34 ' . escapeshellarg($file) . ' 2>&1');
+            unlink($file);
+
+            $this->assertSame(0, $status, $algorithm . ': ' . implode("\n", $check));
+            $this->assertMatchesRegularExpression('/Pages:\s+1/', $info, $algorithm);
+            $check = [];
+        }
+    }
+
+    public function testFinalizeToFileMergedDocument()
+    {
+        $merged = Pdf\Pdf::merge([__DIR__ . '/../tmp/doc.pdf', __DIR__ . '/../tmp/test.pdf']);
+        $pages  = $merged->getNumberOfPages();
+        $file   = tempnam(sys_get_temp_dir(), 'pop_pdf_ftf_') . '.pdf';
+        (new Compiler())->finalizeToFile($merged, $file);
+        $this->assertEquals($pages, Pdf\Pdf::importFromFile($file)->getNumberOfPages());
+        unlink($file);
+    }
+
+    public function testFinalizeToFileUnwritableDestination()
+    {
+        $this->expectException(Exception::class);
+        (new Compiler())->finalizeToFile(self::mixedDocument(), sys_get_temp_dir() . '/pop_pdf_missing_dir_' . uniqid() . '/out.pdf');
+    }
+
+    /**
+     * Compile pages of images - each page a list of [Image, x, y] - and return the output
+     */
+    private static function compileImages(array $pages): string
+    {
+        $document = new Document();
+        foreach ($pages as $images) {
+            $page = new Page(Page::LETTER);
+            foreach ($images as [$image, $x, $y]) {
+                $page->addImage($image, $x, $y);
+            }
+            $document->addPage($page);
+        }
+        $compiler = new Compiler();
+        $compiler->finalize($document);
+        return $compiler->getOutput();
+    }
+
+    private static function png(): string
+    {
+        return __DIR__ . '/../tmp/images/multi-idat.png';
+    }
+
+    public function testRepeatedImageIsEmbeddedOnce()
+    {
+        $img = fn() => Document\Page\Image::createImageFromFile(self::png());
+        $pdf = self::compileImages([[[$img(), 50, 100]], [[$img(), 60, 200]], [[$img(), 70, 300]]]);
+        $this->assertSame(1, substr_count($pdf, '/Subtype /Image'));
+        preg_match_all('/\/I(\d+) Do/', $pdf, $uses);
+        $this->assertCount(3, $uses[1]);
+        $this->assertCount(1, array_unique($uses[1]));
+        // Each page names it in its resources, and draws it where it was placed
+        $this->assertSame(3, substr_count($pdf, '/I' . $uses[1][0] . ' ' . $uses[1][0] . ' 0 R'));
+        foreach ([50, 60, 70] as $x) {
+            $this->assertMatchesRegularExpression('/1 0 0 1 ' . $x . ' \d+ cm/', $pdf);
+        }
+    }
+
+    public function testSameImageTwiceOnOnePageIsEmbeddedOnce()
+    {
+        $img = fn() => Document\Page\Image::createImageFromFile(self::png());
+        $pdf = self::compileImages([[[$img(), 50, 100], [$img(), 300, 100]]]);
+        $this->assertSame(1, substr_count($pdf, '/Subtype /Image'));
+        $this->assertSame(2, preg_match_all('/\/I\d+ Do/', $pdf));
+    }
+
+    public function testImageAtTwoSizesIsEmbeddedTwice()
+    {
+        $pdf = self::compileImages([[
+            [Document\Page\Image::createImageFromFile(self::png()), 50, 100],
+            [Document\Page\Image::createImageFromFile(self::png())->resizeToWidth(5), 300, 100],
+        ]]);
+        $this->assertSame(2, substr_count($pdf, '/Subtype /Image'));
+    }
+
+    public function testFileAndStreamOfAnImageAreSeparate()
+    {
+        $pdf = self::compileImages([[
+            [Document\Page\Image::createImageFromFile(self::png()), 50, 100],
+            [Document\Page\Image::createImageFromStream((string)file_get_contents(self::png())), 300, 100],
+            [Document\Page\Image::createImageFromStream((string)file_get_contents(self::png())), 300, 300],
+        ]]);
+        // The file once, and the same data as a stream once
+        $this->assertSame(2, substr_count($pdf, '/Subtype /Image'));
+    }
+
+    private static function failingDocument(): Document
+    {
+        $document = self::mixedDocument();
+        $document->setSecurity(new Document\Security('pw', null, null, 'bogus'));
+        return $document;
+    }
+
+    public function testFinalizeToFileFailureLeavesAnExistingFileUntouched()
+    {
+        $dir  = sys_get_temp_dir() . '/pop_pdf_ftf_' . uniqid();
+        mkdir($dir);
+        file_put_contents($dir . '/keep.pdf', 'PREVIOUS CONTENT');
+        try {
+            (new Compiler())->finalizeToFile(self::failingDocument(), $dir . '/keep.pdf');
+            $this->fail('No exception');
+        } catch (\Pop\Pdf\Build\Security\Exception $e) {
+        }
+        $this->assertSame('PREVIOUS CONTENT', file_get_contents($dir . '/keep.pdf'));
+        $this->assertSame(['keep.pdf'], array_values(array_diff(scandir($dir), ['.', '..'])));
+        unlink($dir . '/keep.pdf');
+        rmdir($dir);
+    }
+
+    public function testFinalizeToFileFailureCreatesNoFile()
+    {
+        $dir  = sys_get_temp_dir() . '/pop_pdf_ftf_' . uniqid();
+        mkdir($dir);
+        try {
+            (new Compiler())->finalizeToFile(self::failingDocument(), $dir . '/new.pdf');
+            $this->fail('No exception');
+        } catch (\Pop\Pdf\Build\Security\Exception $e) {
+        }
+        $this->assertSame([], array_values(array_diff(scandir($dir), ['.', '..'])));
+        rmdir($dir);
+    }
+
+    public function testFinalizeToFileReplacesAnExistingFile()
+    {
+        $dir  = sys_get_temp_dir() . '/pop_pdf_ftf_' . uniqid();
+        mkdir($dir);
+        file_put_contents($dir . '/out.pdf', 'PREVIOUS CONTENT');
+        (new Compiler())->finalizeToFile(self::mixedDocument(), $dir . '/out.pdf');
+        $this->assertStringStartsWith('%PDF', (string)file_get_contents($dir . '/out.pdf'));
+        $this->assertSame(['out.pdf'], array_values(array_diff(scandir($dir), ['.', '..'])));
+        unlink($dir . '/out.pdf');
+        rmdir($dir);
+    }
+
 }

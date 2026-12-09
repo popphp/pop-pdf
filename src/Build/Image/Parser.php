@@ -439,9 +439,24 @@ class Parser
      */
     public function getStream(): string
     {
-        $width  = $this->resize['width'] ?? $this->width;
-        $height = $this->resize['height'] ?? $this->height;
-        return "\n\nq\n\n1 0 0 1 {$this->x} {$this->y} cm\n{$width} 0 0 {$height} 0 0 cm\n/I{$this->index} Do\n\nQ\n\n";
+        return self::placementStream(
+            (int)$this->index, $this->x, $this->y, $this->resize['width'] ?? $this->width, $this->resize['height'] ?? $this->height
+        );
+    }
+
+    /**
+     * The content-stream operators that draw an embedded image XObject at a position and size
+     *
+     * @param  int       $index
+     * @param  int       $x
+     * @param  int       $y
+     * @param  int|float $width
+     * @param  int|float $height
+     * @return string
+     */
+    public static function placementStream(int $index, int $x, int $y, int|float $width, int|float $height): string
+    {
+        return "\n\nq\n\n1 0 0 1 {$x} {$y} cm\n{$width} 0 0 {$height} 0 0 cm\n/I{$index} Do\n\nQ\n\n";
     }
 
     /**
@@ -451,7 +466,18 @@ class Parser
      */
     public function getXObject(): string
     {
-        return "/I{$this->index} {$this->index} 0 R";
+        return self::xObjectReference((int)$this->index);
+    }
+
+    /**
+     * The page-resources entry that names an embedded image XObject
+     *
+     * @param  int $index
+     * @return string
+     */
+    public static function xObjectReference(int $index): string
+    {
+        return "/I{$index} {$index} 0 R";
     }
 
     /**

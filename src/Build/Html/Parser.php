@@ -176,6 +176,13 @@ class Parser
     protected array $blockLinks = [];
 
     /**
+     * The current text block's boxed inline elements, each as ['styles' => array, 'keys' => array] -
+     * the keys of the stream runs inside the element's box (its padding, border and text)
+     * @var array
+     */
+    protected array $blockInlineBoxes = [];
+
+    /**
      * The file the current HTML was read from - its real path, or null for HTML from a string or a URI
      * @var ?string
      */
@@ -1638,7 +1645,8 @@ class Parser
 
         $this->drawPendingMarker($startY);
 
-        $this->blockLinks = [];
+        $this->blockLinks       = [];
+        $this->blockInlineBoxes = [];
         $textStream = new Document\Page\Text\Stream($startX, $startY, $edgeX, $edgeY);
         $textStream->setExactSpacing();
         $textStream->setCurrentStyle(
@@ -1719,6 +1727,7 @@ class Parser
             );
         }
 
+        $this->addBlockInlineBoxes($drawn);
         $this->addBlockLinks($drawn);
 
         if ($hasBox) {
@@ -1829,7 +1838,8 @@ class Parser
             $this->blockTarget = null;
         }
 
-        $this->blockLinks = [];
+        $this->blockLinks       = [];
+        $this->blockInlineBoxes = [];
         $textStream = new Document\Page\Text\Stream($startX, $startY, $edgeX);
         $textStream->setExactSpacing();
         $textStream->setCurrentStyle(
@@ -1857,6 +1867,32 @@ class Parser
      * @param  array $drawn  each as [Document\Page $page, Document\Page\Text\Stream $stream]
      * @return void
      */
+    /**
+     * Paint the boxes of the current text block's inline elements (background, border), one per line
+     * piece, on the page each piece was drawn on - above the block's own box, under the text
+     *
+     * @param  array $drawn [[page, stream], ...] - each page and the stream drawn on it
+     * @return void
+     */
+    public function addBlockInlineBoxes(array $drawn): void
+    {
+        // An element with nothing in it has no box
+        foreach (array_filter($this->blockInlineBoxes) as $inline) {
+            $styles = $inline['styles'];
+            $border = (!empty($styles['borderWidth'])) ? $styles['borderWidth'] : 0;
+            foreach ($drawn as [$page, $stream]) {
+                // A box per line piece: the text's run box, grown by the vertical padding and border
+                foreach ($stream->getRunBoxes($inline['keys'], $this->document->getFonts()) as $box) {
+                    $top    = $box['y'] + $box['height'] + $styles['paddingTop'] + $border;
+                    $height = $box['height'] + $styles['paddingTop'] + $styles['paddingBottom'] + (2 * $border);
+                    $this->drawBox($box['x'], $top, $box['width'], $height, $styles, $page);
+                }
+            }
+        }
+
+        $this->blockInlineBoxes = [];
+    }
+
     public function addBlockLinks(array $drawn): void
     {
         foreach ($this->blockLinks as $link) {
@@ -1903,9 +1939,7 @@ class Parser
     protected function addNestedInlineText(Document\Page\Text\Stream $textStream, array $nodes, array $parentStyles): void
     {
         foreach ($nodes as $node) {
-            // A link's text is every run added from here to the end of the <a>
-            $href      = (($node->getNodeName() == 'a') && $node->hasAttribute('href')) ? trim((string)$node->getAttribute('href')) : '';
-            $linkStart = count($textStream->getTextStreams());
+            $href = (($node->getNodeName() == 'a') && $node->hasAttribute('href')) ? trim((string)$node->getAttribute('href')) : '';
 
             // An inline id, or an <a name>, targets the text block it's in
             $id = trim((string)($node->getAttribute('id') ?? ''));
@@ -1922,6 +1956,27 @@ class Parser
                 $styles['fontSize'],
                 new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2])
             );
+
+            // An inline element's box, as in a browser: its margin outside, then its border and padding
+            // around its text. Each is space beside the text; none of it changes the line's height
+            // (A block element flattened into the line - in a table cell, say - has no inline box)
+            $isText = in_array($node->getNodeName(), array_merge(['#text', 'br'], self::BLOCK_ELEMENTS), true);
+            $border = (!$isText && !empty($styles['borderWidth'])) ? $styles['borderWidth'] : 0;
+            if (!$isText) {
+                $textStream->addSpace($styles['marginLeft']);
+            }
+            // A link's and a box's runs are every run added from here to the end of the element
+            $boxStart = count($textStream->getTextStreams());
+            if (!$isText) {
+                $textStream->addSpace($styles['paddingLeft'] + $border);
+            }
+            // Its place among the block's boxes is taken now, so it's painted before (under) the boxes inside it
+            $boxIndex = null;
+            if (!$isText && (!empty($styles['backgroundColor']) || !empty($styles['borderWidth']))) {
+                $boxIndex = count($this->blockInlineBoxes);
+                $this->blockInlineBoxes[$boxIndex] = null;
+            }
+
             // A <br> has no text of its own - it's a line break, and the text after it is the next node
             if ($node->getNodeName() == 'br') {
                 $this->addRunText($textStream, (string)$node->getNodeValue(), $styles, true);
@@ -1935,9 +1990,22 @@ class Parser
                 $this->popElement();
             }
 
-            $linkEnd = count($textStream->getTextStreams());
-            if (($href !== '') && ($href !== '#') && ($linkEnd > $linkStart)) {
-                $this->blockLinks[] = ['href' => $href, 'keys' => range($linkStart, $linkEnd - 1)];
+            if (!$isText) {
+                $textStream->addSpace($styles['paddingRight'] + $border, false);
+            }
+            $boxEnd = count($textStream->getTextStreams());
+            if (!$isText) {
+                $textStream->addSpace($styles['marginRight'], false);
+            }
+
+            if ($boxEnd > $boxStart) {
+                $keys = range($boxStart, $boxEnd - 1);
+                if (($href !== '') && ($href !== '#')) {
+                    $this->blockLinks[] = ['href' => $href, 'keys' => $keys];
+                }
+                if ($boxIndex !== null) {
+                    $this->blockInlineBoxes[$boxIndex] = ['styles' => $styles, 'keys' => $keys];
+                }
             }
         }
     }

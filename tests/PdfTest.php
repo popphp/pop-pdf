@@ -360,6 +360,34 @@ class PdfTest extends TestCase
         $this->assertStringContainsString('%PDF', $result);
     }
 
+    public function testOutputToHttpStreams()
+    {
+        $doc = Pdf\Pdf::importFromFile(__DIR__ . '/tmp/doc.pdf', 1);
+
+        ob_start();
+        Pdf\Pdf::outputToHttp($doc);
+        $result = (string)ob_get_clean();
+
+        $compiler = new Pdf\Build\Compiler();
+        $compiler->finalize(Pdf\Pdf::importFromFile(__DIR__ . '/tmp/doc.pdf', 1));
+        $withoutId = fn(string $pdf) => preg_replace('/\/ID\[<[0-9a-f]+><[0-9a-f]+>\]/', '/ID[]', $pdf);
+        $this->assertSame($withoutId($compiler->getOutput()), $withoutId($result));
+    }
+
+    public function testOutputToHttpFailureOutputsNothing()
+    {
+        $doc = Pdf\Pdf::importFromFile(__DIR__ . '/tmp/doc.pdf', 1);
+        $doc->setSecurity(new Pdf\Document\Security('pw', null, null, 'bogus'));
+
+        ob_start();
+        try {
+            Pdf\Pdf::outputToHttp($doc);
+            $this->fail('No exception');
+        } catch (Pdf\Build\Security\Exception $e) {
+        }
+        $this->assertSame('', ob_get_clean());
+    }
+
     #[runInSeparateProcess]
     public function testToString()
     {

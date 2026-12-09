@@ -34,6 +34,19 @@ class Compiler extends AbstractCompiler
 {
 
     /**
+     * Where finalizeToFile() is writing the output, while it runs
+     * @var mixed
+     */
+    protected mixed $outputHandle = null;
+
+    /**
+     * Images already embedded, so a repeat use is placed by reference - keyed by imageKey(), each as
+     * ['index' => int, 'width' => int|float, 'height' => int|float]
+     * @var array
+     */
+    protected array $embeddedImages = [];
+
+    /**
      * Set the document object
      *
      * @param  Document $document
@@ -85,6 +98,64 @@ class Compiler extends AbstractCompiler
         $this->info->setMetadata($this->document->getMetadata());
 
         return $this;
+    }
+
+    /**
+     * Compile and finalize the PDF document straight into a file (or a stream such as php://output),
+     * writing each object as it goes instead of building the output string - getOutput() is ''
+     * afterwards
+     *
+     * @param  Document $document
+     * @param  string   $filename
+     * @throws Exception
+     * @return void
+     */
+    public function finalizeToFile(Document $document, string $filename): void
+    {
+        // A file is written beside its destination and moved into place once it's complete, so a
+        // failure leaves the destination as it was; a stream (php://output) is written directly
+        $isFile = !str_contains($filename, '://');
+        $target = ($isFile) ? dirname($filename) . '/.' . basename($filename) . '.' . uniqid() . '.tmp' : $filename;
+
+        $handle = @fopen($target, ($isFile) ? 'xb' : 'wb');
+        if ($handle === false) {
+            throw new Exception("Error: Unable to open '{$filename}' for writing.");
+        }
+
+        $this->output       = '';
+        $this->outputHandle = $handle;
+        $complete           = false;
+        try {
+            $this->finalize($document);
+            $complete = true;
+        } finally {
+            fclose($handle);
+            $this->outputHandle = null;
+            if ($isFile && (!$complete || !@rename($target, $filename))) {
+                @unlink($target);
+                if ($complete) {
+                    throw new Exception("Error: Unable to write '{$filename}'.");
+                }
+            }
+        }
+    }
+
+    /**
+     * Write PDF output - to the output handle while finalizeToFile() runs, otherwise onto the output string
+     *
+     * @param  string $data
+     * @throws Exception
+     * @return void
+     */
+    protected function writeOutput(string $data): void
+    {
+        if ($this->outputHandle !== null) {
+            if (fwrite($this->outputHandle, $data) === false) {
+                throw new Exception('Error: Unable to write the PDF output.');
+            }
+        } else {
+            $this->output .= $data;
+        }
     }
 
     /**
@@ -240,7 +311,7 @@ class Compiler extends AbstractCompiler
         $rootString        = (string)$this->root;
         $this->byteLength  = $this->calculateByteLength($rootString);
 
-        $this->output .= $rootString;
+        $this->writeOutput($rootString);
 
         // Per-object compression pass, run to completion before anything is
         // encrypted - encryption wraps whatever bytes the filter chain
@@ -340,7 +411,8 @@ class Compiler extends AbstractCompiler
 
         // Loop through the rest of the objects, calculate their size and length
         // for the xref table and add their data to the output.
-        foreach ($this->objects as $object) {
+        foreach (array_keys($this->objects) as $key) {
+            $object = $this->objects[$key];
             if ($object->getIndex() != $this->root->getIndex()) {
                 $objectString  = (string)$object;
 
@@ -363,9 +435,14 @@ class Compiler extends AbstractCompiler
                 }
 
                 $offsets[$object->getIndex()] = $this->byteLength;
-                $this->output     .= $objectString;
+                $this->writeOutput($objectString);
                 $this->byteLength += $this->calculateByteLength($objectString);
             }
+            // Written to a file, an object isn't needed again - let it go (an image's data, say)
+            if ($this->outputHandle !== null) {
+                unset($this->objects[$key]);
+            }
+            unset($object, $objectString);
         }
 
         // Build and append the /Encrypt dictionary object, if the document
@@ -386,7 +463,7 @@ class Compiler extends AbstractCompiler
                 "\nendobj\n\n";
 
             $offsets[$encryptIndex] = $this->byteLength;
-            $this->output          .= $encryptString;
+            $this->writeOutput($encryptString);
             $this->byteLength      += $this->calculateByteLength($encryptString);
         }
 
@@ -408,7 +485,7 @@ class Compiler extends AbstractCompiler
             $this->info->getIndex() . " 0 R/ID[<{$idHex}><{$idHex}>]{$encryptRef}>>\nstartxref\n" . ($this->byteLength) . "\n%%EOF";
 
         // Append the trailer to the final output.
-        $this->output .= $this->trailer;
+        $this->writeOutput($this->trailer);
     }
 
     /**
@@ -871,6 +948,19 @@ class Compiler extends AbstractCompiler
         // already hold one.
         foreach ($images as $key => $image) {
             $coordinates = $this->getCoordinates($image['x'], $image['y'], $pageObject);
+
+            // An image already embedded is placed again by reference, not embedded again
+            $imageKey = $this->imageKey($image['image']);
+            if (isset($this->embeddedImages[$imageKey])) {
+                $embedded = $this->embeddedImages[$imageKey];
+                $contentObject->appendStream(Image\Parser::placementStream(
+                    $embedded['index'], (int)round($coordinates['x']), (int)round($coordinates['y']),
+                    $embedded['width'], $embedded['height']
+                ));
+                $pageObject->addXObjectReference(Image\Parser::xObjectReference($embedded['index']));
+                continue;
+            }
+
             $i = $this->lastIndex() + 1;
             if ($image['image']->isStream()) {
                 $imageParser = Image\Parser::createImageFromStream(
@@ -891,7 +981,34 @@ class Compiler extends AbstractCompiler
                 $this->addObject($oi, $imageObject);
             }
             $imgs[$key] = $imageParser;
+
+            $resize = $image['image']->getResizeDimensions();
+            $this->embeddedImages[$imageKey] = [
+                'index'  => $i,
+                'width'  => $resize['width'] ?? $imageParser->getWidth(),
+                'height' => $resize['height'] ?? $imageParser->getHeight(),
+            ];
         }
+    }
+
+    /**
+     * What makes two images the same embedded image: the same source - a file by its real path and
+     * modification time, a stream by its data - at the same size and resolution
+     *
+     * @param  Document\Page\Image $image
+     * @return string
+     */
+    protected function imageKey(Document\Page\Image $image): string
+    {
+        if ($image->isStream()) {
+            $source = 'stream:' . md5((string)$image->getStream());
+        } else {
+            $file   = (string)$image->getImage();
+            $real   = realpath($file);
+            $source = 'file:' . (($real !== false) ? $real . ':' . filemtime($real) : $file);
+        }
+
+        return $source . '|' . json_encode($image->getResizeDimensions()) . '|' . (int)$image->isPreserveResolution();
     }
 
     /**

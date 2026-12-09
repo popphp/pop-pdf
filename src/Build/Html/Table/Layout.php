@@ -247,6 +247,13 @@ class Layout
                 $line    = 0.0;
                 $space   = 0.0;
             }
+            // A spacer (an inline element's padding or margin) is width beside the word it goes with
+            if (isset($run['space'])) {
+                $line  += $space + $run['space'];
+                $space  = 0.0;
+                $word  += $run['space'];
+                continue;
+            }
             $font = $parser->getDocument()->getFont($run['font']);
             foreach (explode(' ', $run['string']) as $k => $piece) {
                 // A space ends a word; it's only counted between words (a preformatted one always is)
@@ -366,6 +373,7 @@ class Layout
             if ($stream->hasTextStreams()) {
                 $page = $parser->getPage();
                 $page->addTextStream($stream);
+                $parser->addBlockInlineBoxes([[$page, $stream]]);
                 $parser->addBlockLinks([[$page, $stream]]);
             }
         }

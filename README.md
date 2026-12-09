@@ -1527,6 +1527,22 @@ The parser lays text out in `Text\Stream` objects with exact spacing turned on. 
 default, which adds a space after a run when the next run starts with a letter or a digit; call
 `setExactSpacing()` on it to join its runs exactly as given instead.
 
+### Boxes around inline elements
+
+Inline elements (`<span>`, `<code>`, `<strong>`, `<a>` and so on) take `background-color`, `border-width`/
+`border-color`, `padding` and `margin` as in a browser, so a label can be drawn as a chip:
+
+```css
+.method { background-color: #dff9f1; color: #1b6973; padding: 2px 4px; }
+.label  { margin-right: 8px; }
+```
+
+Left and right padding, border and margin are space beside the text; the background and border are painted
+around the text and its padding, one box per line where the element wraps, with the left padding on its first
+line and the right padding on its last. Top and bottom padding grow the painted box but, as in a browser, don't
+change the height of the line. A stream built by hand can add the same kind of space with
+`Text\Stream::addSpace($width)`.
+
 ### Font weights and italic
 
 `font-weight` takes `normal`, `bold`, a number from `100` to `900`, `bolder` or `lighter`, and `font-style` takes

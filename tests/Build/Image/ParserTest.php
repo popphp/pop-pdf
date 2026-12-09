@@ -217,4 +217,13 @@ class ParserTest extends TestCase
         $this->assertStringContainsString('/Length ' . strlen($data), $object->getDefinition());
     }
 
+    public function testGetStreamUsesPlacementStream()
+    {
+        $parser = \Pop\Pdf\Build\Image\Parser::createImageFromFile(__DIR__ . '/../../tmp/images/multi-idat.png', 40, 50);
+        $parser->setIndex(7);
+        $this->assertSame(\Pop\Pdf\Build\Image\Parser::placementStream(7, 40, 50, $parser->getWidth(), $parser->getHeight()), $parser->getStream());
+        $this->assertSame(\Pop\Pdf\Build\Image\Parser::xObjectReference(7), $parser->getXObject());
+        $this->assertSame('/I7 7 0 R', \Pop\Pdf\Build\Image\Parser::xObjectReference(7));
+    }
+
 }
