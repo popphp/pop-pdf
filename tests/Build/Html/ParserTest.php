@@ -3777,4 +3777,23 @@ class ParserTest extends TestCase
         $this->assertEqualsWithDelta(24, $html->prepareNodeStyles('span')['lineHeight'], 0.001);
     }
 
+    public function testNewPageAfterATableStartsAtTheTop()
+    {
+        $headingY = function (string $first) {
+            $parser = new Parser();
+            $parser->newPage();
+            $parser->parseHtml('<html><body>' . $first . '</body></html>');
+            $parser->process();
+            $parser->newPage();
+            $parser->parseHtml('<html><body><h1>Second page</h1></body></html>');
+            $doc = $parser->process();
+            $this->assertEquals(2, $doc->getNumberOfPages());
+            return $doc->getPage(2)->getTextStreams()[0]->getStartY();
+        };
+        $table = '<p>Intro</p><table><tr><th>A</th></tr><tr><td>b</td></tr></table>';
+        // Where a heading starts on a fresh page: the top, whatever ended the page before
+        $this->assertEquals($headingY('<p>Intro</p>'), $headingY($table));
+        $this->assertEquals($headingY('<p>Intro</p>'), $headingY($table . '<p>After</p>'));
+    }
+
 }

@@ -2582,7 +2582,10 @@ class Parser
         $this->page = (is_array($this->pageSize)) ?
             new Document\Page($this->pageSize['width'], $this->pageSize['height']) : new Document\Page($this->pageSize);
         $this->document->addPage($this->page);
-        $this->y = 0;
+        // A new page starts at its top - a position held over from the page before
+        // (a table's bottom, say) doesn't carry onto it
+        $this->y         = 0;
+        $this->yOverride = null;
         return $this->page->getHeight() - $this->pageMargins['top'] - $this->y;
     }
 
