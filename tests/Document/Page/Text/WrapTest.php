@@ -67,8 +67,7 @@ class WrapTest extends TestCase
         // When an entry's words never hit the wrap width and it isn't the
         // LAST entry, getStrings() must defer flushing it (the `$append =
         // true` branch) and prepend it onto the NEXT entry instead of
-        // flushing it prematurely (the `$append && !empty($curString)`
-        // merge branch) - neither of which a single-string Text exercises.
+        // flushing it prematurely (the `if ($append)` merge branch) - neither of which a single-string Text exercises.
         $text = new Page\Text();
         $text->setStrings(['Hello world', 'foo bar', 'baz'], false);
 

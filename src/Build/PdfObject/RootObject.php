@@ -132,6 +132,24 @@ class RootObject extends AbstractObject
     }
 
     /**
+     * Set the root object's bookmark outline reference, and open the document with
+     * the viewer's bookmark sidebar showing
+     *
+     * A catalog holds only one outline, so any /Outlines and /PageMode entries it
+     * already has (e.g. from an imported PDF) are replaced.
+     *
+     * @param  string $outlines
+     * @return RootObject
+     */
+    public function setOutlineReference(string $outlines): RootObject
+    {
+        $data = preg_replace(['/\/Outlines\s*\d+\s+\d+\s+R/', '/\/PageMode\s*\/\w+/'], '', $this->data);
+        $data = preg_replace('/<</', '<</Outlines ' . $outlines . '/PageMode/UseOutlines', (string)$data, 1);
+        $this->setData((string)$data);
+        return $this;
+    }
+
+    /**
      * Get the root object version
      *
      * @return float

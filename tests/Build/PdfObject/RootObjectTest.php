@@ -72,4 +72,24 @@ class RootObjectTest extends TestCase
         $this->assertStringStartsWith('%PDF-1.0' . "\n", $result);
     }
 
+    public function testSetOutlineReferenceAddsOutlinesAndPageMode()
+    {
+        $root = new RootObject();
+        $root->setOutlineReference('7 0 R');
+        $output = (string)$root;
+        $this->assertEquals(1, substr_count($output, '/Outlines 7 0 R/PageMode/UseOutlines'));
+        $this->assertStringContainsString('/Type/Catalog', $output);
+    }
+
+    public function testSetOutlineReferenceReplacesParsedOutlines()
+    {
+        $root = RootObject::parse("1 0 obj\n<</Type/Catalog/Outlines 9 0 R/PageMode /UseNone/Pages 2 0 R>>\nendobj\n");
+        $root->setOutlineReference('12 0 R');
+        $output = (string)$root;
+        $this->assertStringNotContainsString('9 0 R', $output);
+        $this->assertStringNotContainsString('UseNone', $output);
+        $this->assertEquals(1, substr_count($output, '/Outlines 12 0 R/PageMode/UseOutlines'));
+        $this->assertStringContainsString('/Pages 2 0 R', $output);
+    }
+
 }

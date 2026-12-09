@@ -601,10 +601,21 @@ class Parser
             throw new Exception('Error: PNG alpha channels are not supported. Only 8-bit transparent PNG images are supported.');
         }
 
-        // Parse and set the PNG image data and data length.
-        $lenByte = substr($this->imageData, (strpos($this->imageData, "IDAT") - 4), 4);
-        $this->imageDataLength = $this->readInt($lenByte);
-        $IDAT = substr($this->imageData, (strpos($this->imageData, "IDAT") + 4), $this->imageDataLength);
+        // Parse and set the PNG image data and data length - the data can be split across
+        // any number of IDAT chunks, which together are one compressed stream
+        $IDAT    = '';
+        $bytePos = 8;
+        while (($bytePos + 8) <= strlen($this->imageData)) {
+            $chunkLength = $this->readInt(substr($this->imageData, $bytePos, 4));
+            $chunkType   = substr($this->imageData, $bytePos + 4, 4);
+            if ($chunkType == 'IDAT') {
+                $IDAT .= substr($this->imageData, $bytePos + 8, $chunkLength);
+            } else if ($chunkType == 'IEND') {
+                break;
+            }
+            $bytePos += 12 + $chunkLength;
+        }
+        $this->imageDataLength = strlen($IDAT);
 
         // Add the image to the objects array.
         $this->objects[$this->index] = StreamObject::parse(

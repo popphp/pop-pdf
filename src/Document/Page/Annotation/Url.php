@@ -113,7 +113,7 @@ class Url extends AbstractAnnotation
         // Return the stream
         return "{$i} 0 obj\n<<\n    /Type /Annot\n    /Subtype /Link\n    /Rect [{$x} {$y} " . ($this->width + $x) .
             " " . ($this->height + $y) . "]\n    /Border [" . $border .  "]\n    /A <</S /URI /URI (" .
-            ($this->encryptedUrl ?? $this->url) . ")>>\n>>\nendobj\n\n";
+            ($this->encryptedUrl ?? \Pop\Pdf\Document\Page\Text::escape($this->url)) . ")>>\n>>\nendobj\n\n";
     }
 
 }

@@ -100,12 +100,17 @@ class SegmentToDelta
                     $ary['glyphNumbers'][$code] = ($code + $delta) % 65536;
                 }
             } else {
+                // idRangeOffset (in words) counts from its own slot, and the glyph array starts
+                // straight after the last slot - so the segment's first entry is this far into the array
                 $code       = $ary['startCount'][$segmentNum];
-                $glyphIndex = $ary['idRangeOffset'][$segmentNum] - ($ary['segCount'] - $segmentNum) - 1;
+                $delta      = $ary['idDelta'][$segmentNum];
+                $glyphIndex = $ary['idRangeOffset'][$segmentNum] - ($ary['segCount'] - $segmentNum);
 
                 while ($code <= $ary['endCount'][$segmentNum]) {
                     if (isset($ary['glyphIndexArray'][$glyphIndex])) {
-                        $ary['glyphNumbers'][$code] = $ary['glyphIndexArray'][$glyphIndex];
+                        // A glyph from the array takes idDelta too - except 0, the missing glyph
+                        $glyph = $ary['glyphIndexArray'][$glyphIndex];
+                        $ary['glyphNumbers'][$code] = ($glyph != 0) ? (($glyph + $delta) % 65536 + 65536) % 65536 : 0;
                     }
 
                     $code++;

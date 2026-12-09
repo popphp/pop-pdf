@@ -59,6 +59,27 @@ class Parser
     protected string|array $pageSize = 'LETTER';
 
     /**
+     * Elements laid out as blocks - a node with any of these as a child
+     * is a container, and its children are laid out block by block
+     * @var array
+     */
+    public const array BLOCK_ELEMENTS = [
+        'address', 'article', 'aside', 'blockquote', 'div', 'dd', 'dl', 'dt', 'figcaption', 'figure',
+        'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'nav', 'ol', 'p',
+        'pre', 'section', 'table', 'ul', 'img', 'input', 'select', 'textarea', 'button'
+    ];
+
+    /**
+     * Generic CSS font families, and the standard font each resolves to
+     * @var array
+     */
+    public const array GENERIC_FONTS = [
+        'sans-serif' => 'Arial',
+        'serif'      => 'TimesNewRoman',
+        'monospace'  => 'Courier'
+    ];
+
+    /**
      * Page margins
      * @var array
      */
@@ -78,7 +99,7 @@ class Parser
         'font-size'   => 10,
         'font-weight' => 'normal',
         'color'       => [0, 0, 0],
-        'line-height' => 14
+        'line-height' => 'normal'
     ];
 
     /**
@@ -110,6 +131,124 @@ class Parser
      * @var ?Document\Page\Text\Wrap
      */
     protected ?Document\Page\Text\Wrap $textWrap = null;
+
+    /**
+     * Left indent added by the enclosing container blocks
+     * @var int
+     */
+    protected int $indent = 0;
+
+    /**
+     * Right indent added by the enclosing container blocks
+     * @var int
+     */
+    protected int $rightIndent = 0;
+
+    /**
+     * The open block boxes, innermost last - each drawn once its block is done
+     * @var array
+     */
+    protected array $boxes = [];
+
+    /**
+     * The deepest heading level that gets a bookmark - 0 for none
+     * @var int
+     */
+    protected int $bookmarkHeadings = 0;
+
+    /**
+     * The bookmark the next text block makes, once its top is known, as ['level' => int, 'title' => string]
+     * @var ?array
+     */
+    protected ?array $pendingBookmark = null;
+
+    /**
+     * The last bookmark made at each heading level, for nesting the next one
+     * @var array
+     */
+    protected array $bookmarkLevels = [];
+
+    /**
+     * The current text block's links, each as ['href' => string, 'keys' => array] - the
+     * keys of the stream runs the link's text was added as
+     * @var array
+     */
+    protected array $blockLinks = [];
+
+    /**
+     * The file the current HTML was read from - its real path, or null for HTML from a string or a URI
+     * @var ?string
+     */
+    protected ?string $source = null;
+
+    /**
+     * The key the current HTML's targets are recorded under - its real path, or a key of its own
+     * @var string
+     */
+    protected string $sourceKey = '';
+
+    /**
+     * Number of HTML strings parsed, for their source keys
+     * @var int
+     */
+    protected int $stringSources = 0;
+
+    /**
+     * Where each link target landed, as [sourceKey][id] => ['page' => int, 'y' => int] - id '' is a file's start
+     * @var array
+     */
+    protected array $targets = [];
+
+    /**
+     * Targets waiting for the next content to land, each as [sourceKey, id]
+     * @var array
+     */
+    protected array $pendingTargets = [];
+
+    /**
+     * Where the current text block landed, as ['page' => int, 'y' => int] - for the ids inside it
+     * @var ?array
+     */
+    protected ?array $blockTarget = null;
+
+    /**
+     * Internal link boxes waiting for their target, each as ['page' => Document\Page, 'box' => array,
+     * 'candidates' => array] - the [sourceKey, id] targets the link could mean, first match wins
+     * @var array
+     */
+    protected array $pendingLinks = [];
+
+    /**
+     * Number of lists the current node is nested in
+     * @var int
+     */
+    protected int $listDepth = 0;
+
+    /**
+     * The elements the current node is nested in, nearest first, each as
+     * ['tag' => string, 'id' => ?string, 'classes' => array] - for selector matching
+     * @var array
+     */
+    protected array $elements = [];
+
+    /**
+     * A list item's marker, waiting for the first block the item draws
+     * @var ?array
+     */
+    protected ?array $pendingMarker = null;
+
+    /**
+     * The margin waiting to be placed above the next block - the larger of the
+     * margins met since the last block, as adjacent margins collapse in CSS
+     * @var int
+     */
+    protected int $pendingMargin = 0;
+
+    /**
+     * The page the text wrap's float was placed on
+     * @var ?Document\Page
+     */
+    protected ?Document\Page $textWrapPage = null;
 
     /**
      * Y-override
@@ -206,19 +345,28 @@ class Parser
     }
 
     /**
-     * Parse HTML string
+     * Parse HTML string - a page name, such as '/orders/creating-orders', lets links in other
+     * pages parsed into the same document target it by that name
      *
      * @param  string  $htmlString
      * @param  ?string $basePath
+     * @param  ?string $name
      * @return Parser
      */
-    public function parseHtml(string $htmlString, ?string $basePath = null): Parser
+    public function parseHtml(string $htmlString, ?string $basePath = null, ?string $name = null): Parser
     {
         if ($basePath !== null) {
             $this->fileDir = $basePath;
         }
         $htmlString  = $this->extractStyleBlocks($htmlString);
-        $this->html  = Child::parseString($this->normalizeHtmlEncoding($htmlString));
+        // Spaces around inline elements are kept, so the text prints with the spaces the HTML has
+        $this->html  = Child::parseString($this->normalizeHtmlEncoding($htmlString), true);
+
+        // HTML from a string has no file to link to - its own #id links still work, and a named
+        // page is a link target by its name
+        $this->source    = null;
+        $this->sourceKey = $name ?? '#' . (++$this->stringSources);
+
         return $this;
     }
 
@@ -275,7 +423,13 @@ class Parser
         if (!file_exists($htmlFile)) {
             throw new Exception('Error: That file does not exist.');
         }
-        return $this->parseHtml(file_get_contents($htmlFile), dirname(realpath($htmlFile)));
+        $this->parseHtml(file_get_contents($htmlFile), dirname(realpath($htmlFile)));
+
+        // A file is a link target in its own right, by its real path
+        $this->source    = realpath($htmlFile);
+        $this->sourceKey = $this->source;
+
+        return $this;
     }
 
     /**
@@ -358,6 +512,33 @@ class Parser
     public function getPage(): ?Document\Page
     {
         return $this->page;
+    }
+
+    /**
+     * Set the deepest heading level that gets a bookmark - h1 through h{$level} each
+     * become a bookmark, nested by level; 0 turns heading bookmarks off
+     *
+     * @param  int $level
+     * @throws Exception
+     * @return Parser
+     */
+    public function setBookmarkHeadings(int $level): Parser
+    {
+        if (($level < 0) || ($level > 6)) {
+            throw new Exception('Error: The bookmark heading level must be from 0 to 6.');
+        }
+        $this->bookmarkHeadings = $level;
+        return $this;
+    }
+
+    /**
+     * Get the deepest heading level that gets a bookmark - 0 for none
+     *
+     * @return int
+     */
+    public function getBookmarkHeadings(): int
+    {
+        return $this->bookmarkHeadings;
     }
 
     /**
@@ -460,10 +641,15 @@ class Parser
      */
     public function setDefaultStyle(string $property, string $value): Parser
     {
+        if (($property == 'line-height') && ($this->parseLineHeight($value) === null)) {
+            throw new Exception("Error: The value for 'line-height' must be numeric or 'normal'.");
+        }
+
         $this->defaultStyles[$property] = match ($property) {
-            'font-size', 'line-height' => $this->parseCssSizeToInt($property, $value),
-            'color'                    => $this->parseCssColorToRgbArray($value),
-            default                    => $value,
+            'font-size'   => $this->parseCssSizeToInt($property, $value),
+            'line-height' => trim($value),
+            'color'       => $this->parseCssColorToRgbArray($value),
+            default       => $value,
         };
 
         return $this;
@@ -484,6 +670,39 @@ class Parser
         }
 
         return (int)$value;
+    }
+
+    /**
+     * Parse a CSS line-height value: 'normal' and a unitless number are a factor of the font size,
+     * 'em' and '%' are relative to the font size, 'rem' to the default font size, and 'px' and 'pt' are points - returns
+     * ['points', 'factor', 'em'] with one of them set, or null for any other value or unit
+     *
+     * @param  string $value
+     * @return ?array
+     */
+    protected function parseLineHeight(string $value): ?array
+    {
+        $value  = strtolower(trim($value));
+        $result = ['points' => null, 'factor' => null, 'em' => null];
+
+        if ($value == 'normal') {
+            $result['factor'] = 1.2;
+        } else if (preg_match('/^(\d*\.?\d+)$/', $value, $matches)) {
+            $result['factor'] = (float)$matches[1];
+        } else if (preg_match('/^(\d*\.?\d+)em$/', $value, $matches)) {
+            $result['em'] = (float)$matches[1];
+        } else if (preg_match('/^(\d*\.?\d+)%$/', $value, $matches)) {
+            $result['em'] = (float)$matches[1] / 100;
+        } else if (preg_match('/^(\d*\.?\d+)(px|pt)$/', $value, $matches)) {
+            $result['points'] = (float)$matches[1];
+        } else if (preg_match('/^(\d*\.?\d+)rem$/', $value, $matches)) {
+            // The root font size is the parser's default font size
+            $result['points'] = (float)$matches[1] * $this->defaultStyles['font-size'];
+        } else {
+            return null;
+        }
+
+        return $result;
     }
 
     /**
@@ -596,24 +815,35 @@ class Parser
     /**
      * Draw a background-filled and/or bordered box
      *
-     * @param  float $x
-     * @param  float $topY
-     * @param  float $width
-     * @param  float $height
-     * @param  array $styles
+     * @param  float          $x
+     * @param  float          $topY
+     * @param  float          $width
+     * @param  float          $height
+     * @param  array          $styles
+     * @param  ?Document\Page $page                the page to draw on - null for the current page
+     * @param  ?int           $backgroundPosition  draw it in the page's background paths, at this
+     *                                             position - null to draw it in the page's paths
      * @return void
      */
-    public function drawBox(float $x, float $topY, float $width, float $height, array $styles): void
+    public function drawBox(
+        float $x, float $topY, float $width, float $height, array $styles, ?Document\Page $page = null, ?int $backgroundPosition = null
+    ): void
     {
         if (empty($styles['backgroundColor']) && empty($styles['borderWidth'])) {
             return;
         }
 
+        $page ??= $this->page;
+
         if (!empty($styles['backgroundColor'])) {
             $path = new Document\Page\Path(Document\Page\Path::FILL);
             $path->setFillColor(new Color\Rgb($styles['backgroundColor'][0], $styles['backgroundColor'][1], $styles['backgroundColor'][2]));
             $path->drawRectangle($x, $topY - $height, $width, $height);
-            $this->page->addPath($path);
+            if ($backgroundPosition !== null) {
+                $page->addBackgroundPath($path, $backgroundPosition++);
+            } else {
+                $page->addPath($path);
+            }
         }
 
         if (!empty($styles['borderWidth'])) {
@@ -622,15 +852,19 @@ class Parser
             $path->setStrokeColor(new Color\Rgb($borderColor[0], $borderColor[1], $borderColor[2]));
             $path->setStroke($styles['borderWidth']);
             $path->drawRectangle($x, $topY - $height, $width, $height);
-            $this->page->addPath($path);
+            if ($backgroundPosition !== null) {
+                $page->addBackgroundPath($path, $backgroundPosition);
+            } else {
+                $page->addPath($path);
+            }
         }
     }
 
     /**
      * Get a default style
      *
-     * font-size/line-height are stored as int and color as an [r, g, b]
-     * array (see setDefaultStyle()), so this can't be narrowed to ?string.
+     * font-size is stored as int, line-height as the CSS value given (e.g. '1.5', '20px'),
+     * and color as an [r, g, b] array (see setDefaultStyle()), so this can't be narrowed to ?string.
      *
      * @param  string $property
      * @return string|int|array|null
@@ -712,15 +946,39 @@ class Parser
     {
         $htmlNodes = $this->prepare();
 
+        // Styles set on <html> and <body> (font-family, color, ...) are inherited by everything in the page,
+        // and both are ancestors to selectors such as 'body p'
+        $parentStyles = [];
+        $ancestors    = 0;
+        if (($htmlNodes instanceof Child) && ($htmlNodes->getNodeName() == 'body')) {
+            if (($this->html instanceof Child) && ($this->html->getNodeName() == 'html')) {
+                $parentStyles = $this->prepareNodeStyles('html', $this->html->getAttributes());
+                $this->pushElement('html', $this->html->getAttributes());
+                $ancestors++;
+            }
+            $parentStyles = $this->prepareNodeStyles('body', $htmlNodes->getAttributes(), $parentStyles);
+            $this->pushElement('body', $htmlNodes->getAttributes());
+            $ancestors++;
+        }
+
+        // A page's start is the first content laid out from it
+        $this->pendingTargets[] = [$this->sourceKey, ''];
+
         if ($htmlNodes instanceof Child) {
             foreach ($htmlNodes->getChildNodes() as $i => $child) {
-                $this->addNodeToDocument($child, $i);
+                $this->addNodeToDocument($child, $i, $parentStyles);
             }
         } else {
             foreach ($htmlNodes as $i => $child) {
                 $this->addNodeToDocument($child, $i);
             }
         }
+
+        for ($a = 0; $a < $ancestors; $a++) {
+            $this->popElement();
+        }
+
+        $this->addResolvedLinks();
 
         return $this->document;
     }
@@ -730,32 +988,68 @@ class Parser
      *
      * @param  Child $child
      * @param  int   $i
+     * @param  array $parentStyles
      * @throws Exception|\Pop\Pdf\Exception
      * @return void
      */
-    protected function addNodeToDocument(Child $child, int $i = 0): void
+    public function addNodeToDocument(Child $child, int $i = 0, array $parentStyles = []): void
     {
-        $styles   = $this->prepareNodeStyles($child->getNodeName(), $child->getAttributes());
-        $currentX = $this->getCurrentX();
-
-        if ($this->yOverride !== null) {
-            $currentY        = $this->yOverride;
-            $this->yOverride = null;
-            // $this->y was left at whatever the last newPage() inside the
-            // orphan loop set it to (0) - not where $currentY (the override)
-            // actually is on the page. Resync it now, so the NODE AFTER this
-            // one (which reads $this->y, not $currentY) advances from the
-            // real position instead of an assumed-zero baseline.
-            if ($this->page !== null) {
-                $this->y = (int)round($this->page->getHeight() - $this->pageMargins['top'] - $currentY);
-            }
-        } else {
-            $currentY = $this->getCurrentY(($i != 0) ? $styles['marginBottom'] ?? 0 : 0);
+        // Whitespace between blocks isn't a text block of its own
+        if (($child->getNodeName() == '#text') && $this->isBlankRun($child->getNodeValue(), [])) {
+            return;
         }
 
-        $wrapLength = ($this->x > $this->pageMargins['left']) ?
-            $this->page->getWidth() - $this->pageMargins['right'] - $this->x :
-            $this->page->getWidth() - $this->pageMargins['right'] - $this->pageMargins['left'];
+        $styles = $this->prepareNodeStyles($child->getNodeName(), $child->getAttributes(), $parentStyles);
+        $name   = $child->getNodeName();
+
+        // An element with an id is a link target, at the first content laid out from it
+        if ($child->hasAttribute('id') && (trim((string)$child->getAttribute('id')) !== '')) {
+            $this->pendingTargets[] = [$this->sourceKey, trim((string)$child->getAttribute('id'))];
+        }
+
+        if (($name == 'ul') || ($name == 'ol')) {
+            // A list nested in another list has no margin above or below it,
+            // as in a browser's default stylesheet
+            if ($this->listDepth > 0) {
+                $styles['marginTop']    = 0;
+                $styles['marginBottom'] = 0;
+            }
+            $this->collapseMargin($styles['marginTop']);
+
+            $indent        = $this->indent;
+            $this->indent += $styles['marginLeft'] + $styles['paddingLeft'];
+            $this->listDepth++;
+
+            $this->pushElement($name, $child->getAttributes());
+            List\Layout::render($this, $child, $styles, $this->listDepth);
+            $this->popElement();
+
+            $this->listDepth--;
+            $this->indent = $indent;
+            $this->collapseMargin($styles['marginBottom']);
+            return;
+        }
+
+        if (!in_array($name, ['img', 'table', 'form', 'input', 'select', 'textarea', 'button'])) {
+            $this->pushElement($name, $child->getAttributes());
+            if ($this->hasBlockChildren($child)) {
+                $this->addContainerChildren($child, $styles);
+            } else {
+                // A heading up to the bookmark level gets a bookmark at its top
+                if (preg_match('/^h([1-6])$/', $name, $matches) && ((int)$matches[1] <= $this->bookmarkHeadings)) {
+                    $title = trim((string)preg_replace('/[ \t\r\n\f]+/', ' ', $child->getTextContent()));
+                    if ($title !== '') {
+                        $this->pendingBookmark = ['level' => (int)$matches[1], 'title' => $title];
+                    }
+                }
+                $this->addTextBlock($child->getNodeValue(), $child->getChildNodes(), $styles);
+            }
+            $this->popElement();
+            return;
+        }
+
+        $currentX = $this->getBlockLeft();
+        $currentY = $this->resolveBlockY($styles['marginTop']);
 
         // Image node
         if ($child->getNodeName() == 'img') {
@@ -764,28 +1058,65 @@ class Parser
             $height = null;
             $align = null;
 
+            // A % width is of the containing block - the width where the image sits
+            $blockWidth = $this->getRightEdge() - $currentX;
+
             if ($child->hasAttribute('width')) {
                 $width = (strpos($child->getAttribute('width'), '%')) ?
-                    $this->page->getWidth() * ((int)$child->getAttribute('width') / 100) : (int)$child->getAttribute('width');
+                    $blockWidth * ((int)$child->getAttribute('width') / 100) : (int)$child->getAttribute('width');
             } else if ($child->hasAttribute('height')) {
                 $height = (strpos($child->getAttribute('height'), '%')) ?
                     $this->page->getHeight() * ((int)$child->getAttribute('height') / 100) : (int)$child->getAttribute('height');
             } else if ($styles['width'] !== null) {
                 $width = (strpos($styles['width'], '%')) ?
-                    $this->page->getWidth() * ((int)$styles['width'] / 100) : (int)$styles['width'];
+                    $blockWidth * ((int)$styles['width'] / 100) : (int)$styles['width'];
             } else if ($styles['height'] !== null) {
                 $height = (strpos($styles['height'], '%')) ?
                     $this->page->getHeight() * ((int)$styles['height'] / 100) : (int)$styles['height'];
             }
 
             if ($width !== null) {
-                $image->resizeToWidth($width);
+                $image->resizeToWidth($width, true);
             } else if ($height !== null) {
-                $image->resizeToHeight($height);
+                $image->resizeToHeight($height, true);
             }
+
+            // max-width shrinks a wider image, keeping its proportions
+            if ($styles['maxWidth'] !== null) {
+                $maxWidth = (strpos($styles['maxWidth'], '%')) ?
+                    $blockWidth * ((int)$styles['maxWidth'] / 100) : (int)$styles['maxWidth'];
+                $imageWidth = ($image->getResizedWidth() !== null) ? $image->getResizedWidth() : $image->getWidth();
+                if (($maxWidth > 0) && ($imageWidth > $maxWidth)) {
+                    $image->resizeToWidth($maxWidth, true);
+                    $width  = $maxWidth;
+                    $height = null;
+                }
+            }
+
+            // An image taller than a whole page's content shrinks to fit it; one taller than the
+            // space left on this page moves to the next
+            $contentHeight = $this->page->getHeight() - $this->pageMargins['top'] - $this->pageMargins['bottom'];
+            $imageHeight   = ($image->getResizedHeight() !== null) ? $image->getResizedHeight() : $image->getHeight();
+            if ($imageHeight > $contentHeight) {
+                $image->resizeToHeight($contentHeight, true);
+                $width       = null;
+                $height      = null;
+                $imageHeight = $contentHeight;
+            }
+            if (($currentY - $imageHeight) < $this->pageMargins['bottom']) {
+                $currentY = $this->newPageWithBoxes($currentY);
+            }
+
+            // Its list marker and link targets go with it, on its page
+            $this->drawPendingMarker($currentY - $styles['fontSize']);
+            $this->recordPendingTargets($currentY);
 
             if ($height === null) {
                 $height = ($image->getResizedHeight() !== null) ? $image->getResizedHeight() : $image->getHeight();
+            }
+            // A float's box needs the width too - sized by height, or not sized at all
+            if ($width === null) {
+                $width = ($image->getResizedWidth() !== null) ? $image->getResizedWidth() : $image->getWidth();
             }
 
             if ($child->hasAttribute('align')) {
@@ -801,7 +1132,8 @@ class Parser
                     'top' => $currentY,
                     'bottom' => $currentY - $height - ($styles['marginBottom'] ?? 0)
                 ];
-                $this->textWrap = new Document\Page\Text\Wrap('RIGHT', $this->pageMargins['left'], $this->page->getWidth() - $this->pageMargins['right'], $box);
+                $this->textWrap     = new Document\Page\Text\Wrap('RIGHT', $this->pageMargins['left'], $this->page->getWidth() - $this->pageMargins['right'], $box);
+                $this->textWrapPage = $this->page;
             } else if ($align == 'RIGHT') {
                 $box = [
                     'left' => $this->page->getWidth() - $this->pageMargins['right'] - $width - ($styles['marginLeft'] ?? 0),
@@ -809,7 +1141,8 @@ class Parser
                     'top' => $currentY,
                     'bottom' => $currentY - $height - ($styles['marginBottom'] ?? 0)
                 ];
-                $this->textWrap = new Document\Page\Text\Wrap('LEFT', $this->pageMargins['left'], $this->page->getWidth() - $this->pageMargins['right'], $box);
+                $this->textWrap     = new Document\Page\Text\Wrap('LEFT', $this->pageMargins['left'], $this->page->getWidth() - $this->pageMargins['right'], $box);
+                $this->textWrapPage = $this->page;
             }
 
             if ($this->textWrap !== null) {
@@ -830,123 +1163,714 @@ class Parser
             }
         // Table node
         } else if ($child->getNodeName() == 'table') {
-            $tableWidth = $this->page->getWidth() - $this->pageMargins['left'] - $this->pageMargins['right'];
-            Table\Layout::render($this, $child, $styles, $this->pageMargins['left'], (int) $tableWidth, (float) $currentY);
+            $tableWidth = $this->getRightEdge() - $currentX;
+            $this->pushElement($name, $child->getAttributes());
+            Table\Layout::render($this, $child, $styles, $currentX, (int) $tableWidth, (float) $currentY);
+            $this->popElement();
 
         // Form node
         } else if ($child->getNodeName() == 'form') {
+            $this->pushElement($name, $child->getAttributes());
             Form\Layout::render($this, $child, $styles, $currentX, (float) $currentY);
+            $this->popElement();
 
         // Bare form control node (no <form> ancestor)
         } else if (in_array($child->getNodeName(), ['input', 'select', 'textarea', 'button'])) {
             Form\Layout::renderBareControl($this, $child, $currentX, (float) $currentY);
+        }
 
-        // Text node
-        } else {
-            if (!empty($styles['backgroundColor']) || !empty($styles['borderWidth'])) {
-                $boxWidth  = $wrapLength;
-                $boxText   = trim((string)$child->getNodeValue());
-                if ($boxText !== '') {
-                    $fontObject = $this->document->getFont($styles['currentFont']);
-                    $lines      = $this->getStringLines($boxText, $styles['fontSize'], $boxWidth, $fontObject);
-                    $lineCount  = max(1, count($lines));
-                } else {
-                    $lineCount = 1;
-                }
-                $boxHeight = ($lineCount * $styles['lineHeight']) + $styles['paddingTop'] + $styles['paddingBottom'];
-                $this->drawBox($currentX, $currentY + $styles['paddingTop'], $boxWidth, $boxHeight, $styles);
-            }
+        $this->collapseMargin($styles['marginBottom']);
+    }
 
-            if ($this->textWrap !== null) {
-                $box = $this->textWrap->getBox();
-                if ($this->textWrap->isRight()) {
-                    $startX = $box['right'];
-                    $startY = $currentY;
-                    $edgeX  = $wrapLength;
-                    $edgeY  = $box['bottom'];
-                } else {
-                    $startX = $currentX;
-                    $startY = $currentY;
-                    $edgeX  = $box['left'] - 40;
-                    $edgeY  = $box['bottom'];
-                }
-            } else {
-                $startX = $currentX;
-                $startY = $currentY;
-                $edgeX  = $wrapLength;
-                $edgeY  = $this->pageMargins['bottom'];
-            }
-
-            $textStream = new Document\Page\Text\Stream($startX, $startY, $edgeX, $edgeY);
-            $textStream->setCurrentStyle(
-                $styles['currentFont'],
-                $styles['fontSize'],
-                new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2]),
-                $styles['textAlign']
-            );
-            $streamY = $styles['lineHeight'] ?? null;
-            if (!empty($child->getNodeValue())) {
-                $textStream->addText($child->getNodeValue(), $streamY);
-            }
-
-            if ($child->hasChildNodes()) {
-                $this->addNestedInlineText($textStream, $child->getChildNodes(), $styles);
-            }
-
-            $this->page->addTextStream($textStream);
-
-            $orphanStream = clone $textStream;
-            $hasOrphans   = false;
-            $previousOrphanContent = null;
-
-            while ($orphanStream->hasOrphans($this->document->getFonts())) {
-                $orphanStream = $orphanStream->getOrphanStream();
-
-                // A single line whose own height (e.g. an oversized CSS
-                // line-height) or a single word wider than the page can
-                // never fit no matter how many fresh pages we try - detected
-                // here as two consecutive iterations producing identical
-                // remaining content (getOrphanStream() trimmed nothing both
-                // times). Stop retrying rather than looping forever creating
-                // empty pages: the previous iteration's best-effort draw
-                // already happened, matching this project's established
-                // no-splitting-when-it-can't-fit approach.
-                $currentOrphanContent = implode('|', array_column($orphanStream->getTextStreams(), 'string'));
-                if ($currentOrphanContent === $previousOrphanContent) {
-                    break;
-                }
-                $previousOrphanContent = $currentOrphanContent;
-
-                if ($orphanStream->getCurrentY() <= $this->pageMargins['bottom']) {
-                    $currentY = $this->newPage();
-                    $orphanStream->setCurrentY($currentY);
-                }
-                // A float's box (if any) doesn't carry across a page break -
-                // once we've moved to a fresh page, the continuation always
-                // gets the full page width/height, matching what happens
-                // when no new page was needed above. Without this reset,
-                // the OLD float-derived edgeX/edgeY/startX kept constraining
-                // the stream on every subsequent page too.
-                $orphanStream->setStartX($this->pageMargins['left']);
-                $orphanStream->setEdgeX($wrapLength);
-                $orphanStream->setEdgeY($this->pageMargins['bottom']);
-                $orphanStream->setStartY($orphanStream->getCurrentY());
-
-                $orphanStream->setCurrentX($currentX);
-                $this->page->addTextStream($orphanStream);
-
-                $orphanStream = clone $orphanStream;
-                $hasOrphans = true;
-            }
-
-            if ($hasOrphans) {
-                $this->yOverride = $orphanStream->getCurrentY();
-            } else {
-                $this->yOverride = null;
-                $this->y += (int)round($textStream->measureHeight($this->document->getFonts())
-                    + ((!empty($styles['marginBottom'])) ? $styles['marginBottom'] : 0));
+    /**
+     * Determine if a node has any block-level child nodes
+     *
+     * @param  Child $child
+     * @return bool
+     */
+    protected function hasBlockChildren(Child $child): bool
+    {
+        foreach ($child->getChildNodes() as $node) {
+            if (in_array($node->getNodeName(), self::BLOCK_ELEMENTS)) {
+                return true;
             }
         }
+        return false;
+    }
+
+    /**
+     * Whether a run of inline content is only whitespace - nothing, or text nodes with
+     * nothing but whitespace in them - and so isn't a text block of its own
+     *
+     * @param  ?string $leadingText
+     * @param  array   $inlineNodes
+     * @return bool
+     */
+    protected function isBlankRun(?string $leadingText, array $inlineNodes): bool
+    {
+        if (trim((string)$leadingText) !== '') {
+            return false;
+        }
+        foreach ($inlineNodes as $node) {
+            if (($node->getNodeName() != '#text') || (trim((string)$node->getNodeValue()) !== '')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Add a container's content to the document - its block children as blocks, and
+     * each run of inline content between them as a text block of its own
+     *
+     * @param  Child $container
+     * @param  array $styles
+     * @return void
+     */
+    protected function addContainerChildren(Child $container, array $styles): void
+    {
+        $hasBox = $this->hasBox($styles);
+        if ($hasBox) {
+            $this->openBox($styles);
+        } else {
+            $this->collapseMargin($styles['marginTop']);
+        }
+
+        $indent             = $this->indent;
+        $rightIndent        = $this->rightIndent;
+        $this->indent      += $styles['marginLeft'] + $styles['paddingLeft'];
+        $this->rightIndent += $styles['marginRight'] + $styles['paddingRight'];
+
+        // An inline run is drawn in the container's text styles - its indent
+        // is already applied above, and the container's own box and spacing
+        // are not the run's
+        $runStyles = array_merge($styles, [
+            'marginLeft'      => 0,
+            'paddingLeft'     => 0,
+            'marginRight'     => 0,
+            'paddingRight'    => 0,
+            'marginTop'       => 0,
+            'paddingTop'      => 0,
+            'marginBottom'    => 0,
+            'paddingBottom'   => 0,
+            'backgroundColor' => null,
+            'borderWidth'     => 0,
+        ]);
+
+        $k           = 0;
+        $leadingText = $container->getNodeValue();
+        $inlineNodes = [];
+
+        foreach ($container->getChildNodes() as $node) {
+            if (in_array($node->getNodeName(), self::BLOCK_ELEMENTS)) {
+                if (!$this->isBlankRun($leadingText, $inlineNodes)) {
+                    $this->addTextBlock($leadingText, $inlineNodes, $runStyles);
+                }
+                $leadingText = null;
+                $inlineNodes = [];
+                $this->addNodeToDocument($node, $k++, $styles);
+            } else {
+                $inlineNodes[] = $node;
+            }
+        }
+
+        if (!$this->isBlankRun($leadingText, $inlineNodes)) {
+            $this->addTextBlock($leadingText, $inlineNodes, $runStyles);
+        }
+
+        $this->indent      = $indent;
+        $this->rightIndent = $rightIndent;
+        if ($hasBox) {
+            $this->closeBox();
+        }
+        $this->collapseMargin($styles['marginBottom']);
+    }
+
+    /**
+     * Add the pending heading bookmark, targeting its block's top on the current page,
+     * nested under the nearest earlier heading of a higher level
+     *
+     * @param  int $topY
+     * @return void
+     */
+    protected function addPendingBookmark(int $topY): void
+    {
+        if ($this->pendingBookmark === null) {
+            return;
+        }
+
+        $level    = $this->pendingBookmark['level'];
+        $bookmark = new Document\Bookmark($this->pendingBookmark['title'], (int)$this->document->getCurrentPage(), $topY);
+
+        $parent = null;
+        for ($l = $level - 1; $l >= 1; $l--) {
+            if (isset($this->bookmarkLevels[$l])) {
+                $parent = $this->bookmarkLevels[$l];
+                break;
+            }
+        }
+        if ($parent !== null) {
+            $parent->addChild($bookmark);
+        } else {
+            $this->document->addBookmark($bookmark);
+        }
+
+        // A heading ends every deeper heading's section
+        $this->bookmarkLevels[$level] = $bookmark;
+        foreach (array_keys($this->bookmarkLevels) as $l) {
+            if ($l > $level) {
+                unset($this->bookmarkLevels[$l]);
+            }
+        }
+
+        $this->pendingBookmark = null;
+    }
+
+    /**
+     * Determine if a block has a box - a background, a border, or top or bottom padding
+     *
+     * @param  array $styles
+     * @return bool
+     */
+    protected function hasBox(array $styles): bool
+    {
+        return (!empty($styles['backgroundColor']) || !empty($styles['borderWidth']) ||
+            ($styles['paddingTop'] > 0) || ($styles['paddingBottom'] > 0));
+    }
+
+    /**
+     * Open a block's box, before its content
+     *
+     * With top padding or a border, the box starts here, below its margin, and the
+     * margins inside it stay inside it. Without, its top is wherever its first content
+     * lands, so the first child's margin collapses through it, as in CSS.
+     *
+     * @param  array $styles
+     * @return void
+     */
+    protected function openBox(array $styles): void
+    {
+        // The box's edges are read from the page, so the first block makes it
+        if ($this->page === null) {
+            $this->getCurrentY();
+        }
+
+        $this->boxes[] = [
+            'styles' => $styles,
+            'left'   => $this->getBlockLeft() + $styles['marginLeft'],
+            'right'  => $this->getRightEdge() - $styles['marginRight'],
+            'page'   => null,
+            'topY'   => null,
+            'layer'  => null
+        ];
+
+        $this->collapseMargin($styles['marginTop']);
+
+        if (($styles['paddingTop'] > 0) || !empty($styles['borderWidth'])) {
+            $this->resolveBlockY(0);
+            $this->y += $styles['paddingTop'];
+        }
+    }
+
+    /**
+     * Close the innermost box, after its content, and draw it - in one piece per
+     * page it spans, as a browser splits a box when printing
+     *
+     * @return void
+     */
+    protected function closeBox(): void
+    {
+        $box    = array_pop($this->boxes);
+        $styles = $box['styles'];
+
+        // With bottom padding or a border, the last child's margin stays inside the box
+        if (($styles['paddingBottom'] > 0) || !empty($styles['borderWidth'])) {
+            $this->resolveBlockY(0);
+            $this->y += $styles['paddingBottom'];
+        }
+
+        // A box whose block drew nothing has no top
+        if ($box['topY'] === null) {
+            return;
+        }
+
+        $bottomY   = $this->yOverride ?? ($this->page->getHeight() - $this->pageMargins['top'] - $this->y);
+        $firstPage = $box['page'];
+        $lastPage  = $this->document->getCurrentPage();
+
+        for ($p = $firstPage; $p <= $lastPage; $p++) {
+            $page   = $this->document->getPage($p);
+            $top    = ($p == $firstPage) ? $box['topY'] : $page->getHeight() - $this->pageMargins['top'];
+            $bottom = ($p == $lastPage) ? max($bottomY, $this->pageMargins['bottom']) : $this->pageMargins['bottom'];
+            // Each piece goes in the page's background paths where the box started - its
+            // own page's, at its start, or the start of a later page's - so it's painted
+            // under everything inside it, including the boxes opened after it
+            if ($top > $bottom) {
+                $this->drawBox(
+                    $box['left'], $top, $box['right'] - $box['left'], $top - $bottom, $styles, $page,
+                    ($p == $firstPage) ? $box['layer'] : 0
+                );
+            }
+        }
+    }
+
+    /**
+     * Start every open box that has no top yet at the given position on the current page
+     *
+     * @param  int $y
+     * @return void
+     */
+    protected function startOpenBoxes(int $y): void
+    {
+        foreach ($this->boxes as $i => $box) {
+            if ($box['topY'] === null) {
+                $this->boxes[$i]['topY']  = $y;
+                $this->boxes[$i]['page']  = $this->document->getCurrentPage();
+                $this->boxes[$i]['layer'] = count($this->page->getBackgroundPaths());
+            }
+        }
+    }
+
+    /**
+     * Collapse a margin into the pending margin - adjacent margins don't add
+     * up, the larger one wins
+     *
+     * @param  int $margin
+     * @return void
+     */
+    protected function collapseMargin(int $margin): void
+    {
+        $this->pendingMargin = max($this->pendingMargin, $margin);
+    }
+
+    /**
+     * Determine if the next block would start at the top of a page
+     *
+     * @return bool
+     */
+    protected function isAtPageTop(): bool
+    {
+        if ($this->page === null) {
+            return true;
+        }
+        if ($this->yOverride !== null) {
+            return ($this->yOverride >= ($this->page->getHeight() - $this->pageMargins['top']));
+        }
+        return ($this->y == 0);
+    }
+
+    /**
+     * Determine if the next block would start beside a float, on the float's own page
+     *
+     * @return bool
+     */
+    protected function isBesideFloat(): bool
+    {
+        if (($this->textWrap === null) || ($this->page === null) || ($this->page !== $this->textWrapPage)) {
+            return false;
+        }
+        $position = $this->yOverride ?? ($this->page->getHeight() - $this->pageMargins['top'] - $this->y);
+        return ($position > $this->textWrap->getBox()['bottom']);
+    }
+
+    /**
+     * Resolve the y-position the next block starts at - the bottom of the block
+     * above it, plus the collapsed margin between them
+     *
+     * @param  int $marginTop
+     * @return int
+     */
+    protected function resolveBlockY(int $marginTop): int
+    {
+        $this->collapseMargin($marginTop);
+        $margin              = $this->pendingMargin;
+        $this->pendingMargin = 0;
+
+        // A margin is dropped at the top of a page, as when a browser prints, and
+        // beside a float - the float is out of the flow, so the text starts level with it
+        if (($margin > 0) && !$this->isAtPageTop() && !$this->isBesideFloat()) {
+            // After a page break, the position is held in the y-override
+            // (a page y), not in $this->y
+            if ($this->yOverride !== null) {
+                // A margin that reaches the bottom margin starts the block on a
+                // new page instead, as getCurrentY() does when $this->y gets there
+                if (($this->yOverride - $margin) <= $this->pageMargins['bottom']) {
+                    $this->yOverride = null;
+                    $this->newPage();
+                } else {
+                    $this->yOverride -= $margin;
+                }
+            } else {
+                $this->y += $margin;
+            }
+        }
+
+        if ($this->yOverride !== null) {
+            $currentY        = $this->yOverride;
+            $this->yOverride = null;
+            // $this->y was left at whatever the last newPage() inside the
+            // orphan loop set it to (0) - not where $currentY (the override)
+            // actually is on the page. Resync it now, so the NODE AFTER this
+            // one (which reads $this->y, not $currentY) advances from the
+            // real position instead of an assumed-zero baseline.
+            if ($this->page !== null) {
+                $this->y = (int)round($this->page->getHeight() - $this->pageMargins['top'] - $currentY);
+            }
+        } else {
+            $currentY = $this->getCurrentY();
+        }
+
+        $this->startOpenBoxes($currentY);
+
+        return $currentY;
+    }
+
+    /**
+     * Add a block of inline text to the document - a text node's own value
+     * followed by its inline descendants
+     *
+     * @param  ?string $leadingText
+     * @param  array   $inlineNodes
+     * @param  array   $styles
+     * @return void
+     */
+    protected function addTextBlock(?string $leadingText, array $inlineNodes, array $styles): void
+    {
+        // Whitespace-only text at the end of a block draws nothing - it isn't made a run of its own
+        while (!empty($inlineNodes) && (end($inlineNodes)->getNodeName() == '#text') &&
+            (trim((string)end($inlineNodes)->getNodeValue()) === '')) {
+            array_pop($inlineNodes);
+        }
+
+        // Under white-space: pre, the one space kept where the source had whitespace at the
+        // block's outer edges isn't the text's own - a <pre> or <textarea> keeps its text as written
+        if (($styles['whiteSpace'] == 'pre') &&
+            empty(array_intersect(array_column($this->elements, 'tag'), Child::PREFORMATTED))) {
+            if (($leadingText !== null) && str_starts_with($leadingText, ' ')) {
+                $leadingText = substr($leadingText, 1);
+            }
+            $last = end($inlineNodes);
+            if ($last === false) {
+                if (($leadingText !== null) && str_ends_with($leadingText, ' ')) {
+                    $leadingText = substr($leadingText, 0, -1);
+                }
+            } else if (($last->getNodeName() == '#text') && str_ends_with((string)$last->getNodeValue(), ' ')) {
+                $last = clone $last;
+                $last->setNodeValue(substr((string)$last->getNodeValue(), 0, -1));
+                $inlineNodes[array_key_last($inlineNodes)] = $last;
+            }
+        }
+
+        $hasBox = $this->hasBox($styles);
+        if ($hasBox) {
+            $this->openBox($styles);
+        }
+
+        // A box already applied the block's margin
+        $currentY = $this->resolveBlockY($hasBox ? 0 : $styles['marginTop']);
+        $currentX = $this->getBlockLeft();
+
+        // Each line is a line-height tall, with the text centred in it: half the
+        // leading above the text, half below. If the first baseline is at or past
+        // the bottom margin, the block starts on a new page instead, and so does
+        // any box that was to start with it
+        $halfLeading = ($styles['lineHeight'] - $styles['fontSize']) / 2;
+        if (($currentY - $halfLeading - $styles['fontSize']) <= $this->pageMargins['bottom']) {
+            $currentY = $this->newPageWithBoxes($currentY);
+        }
+
+        $this->addPendingBookmark($currentY);
+        $this->recordPendingTargets($currentY);
+
+        // CSS box model: margin moves the box, padding moves the text inside it
+        $boxX      = $this->getBlockLeft() + $styles['marginLeft'];
+        $textX     = $boxX + $styles['paddingLeft'];
+        $textRight = $this->getRightEdge() - $styles['marginRight'] - $styles['paddingRight'];
+
+        // $currentY is the top of the block - the bottom of whatever came before
+        // it. Its first baseline sits half the leading and its own font size below
+        // that, so larger text never overlaps smaller text above it
+        $firstBaselineY = $currentY - $halfLeading - $styles['fontSize'];
+
+        // A float only wraps the text beside it - once a block starts at or below
+        // the float's bottom, or on a later page, the text is full width again
+        if (($this->textWrap !== null) &&
+            (($this->page !== $this->textWrapPage) || ($currentY <= $this->textWrap->getBox()['bottom']))) {
+            $this->textWrap     = null;
+            $this->textWrapPage = null;
+        }
+
+        if ($this->textWrap !== null) {
+            $box = $this->textWrap->getBox();
+            // Lines stay wrapped until their text - not just their baseline -
+            // clears the float's bottom
+            $floatEdgeY = $box['bottom'] - $styles['fontSize'];
+            if ($this->textWrap->isRight()) {
+                $startX = $box['right'];
+                $startY = $firstBaselineY;
+                $edgeX  = $textRight;
+                $edgeY  = $floatEdgeY;
+            } else {
+                $startX = $currentX;
+                $startY = $firstBaselineY;
+                $edgeX  = $box['left'] - 40;
+                $edgeY  = $floatEdgeY;
+            }
+        } else {
+            $startX = $textX;
+            $startY = $firstBaselineY;
+            // Text\Stream's edgeX is an absolute x position, not a width
+            $edgeX  = $textRight;
+            $edgeY  = $this->pageMargins['bottom'];
+        }
+
+        $this->drawPendingMarker($startY);
+
+        $this->blockLinks = [];
+        $textStream = new Document\Page\Text\Stream($startX, $startY, $edgeX, $edgeY);
+        $textStream->setExactSpacing();
+        $textStream->setCurrentStyle(
+            $styles['currentFont'],
+            $styles['fontSize'],
+            new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2]),
+            $styles['textAlign']
+        );
+        if (!empty($leadingText)) {
+            $this->addRunText($textStream, $leadingText, $styles);
+        }
+
+        if (!empty($inlineNodes)) {
+            $this->addNestedInlineText($textStream, $inlineNodes, $styles);
+        }
+
+        $this->page->addTextStream($textStream);
+        $drawn = [[$this->page, $textStream]];
+
+        $orphanStream = clone $textStream;
+        $hasOrphans   = false;
+        $previousOrphanContent = null;
+
+        while ($orphanStream->hasOrphans($this->document->getFonts())) {
+            $orphanStream = $orphanStream->getOrphanStream();
+
+            // A single line whose own height (e.g. an oversized CSS
+            // line-height) or a single word wider than the page can
+            // never fit no matter how many fresh pages we try - detected
+            // here as two consecutive iterations producing identical
+            // remaining content (getOrphanStream() trimmed nothing both
+            // times). Stop retrying rather than looping forever creating
+            // empty pages: the previous iteration's best-effort draw
+            // already happened, matching this project's established
+            // no-splitting-when-it-can't-fit approach.
+            $currentOrphanContent = implode('|', array_column($orphanStream->getTextStreams(), 'string'));
+            if ($currentOrphanContent === $previousOrphanContent) {
+                break;
+            }
+            $previousOrphanContent = $currentOrphanContent;
+
+            if ($orphanStream->getCurrentY() <= $this->pageMargins['bottom']) {
+                $currentY = $this->newPage();
+                $orphanStream->setCurrentY($currentY - $halfLeading - $styles['fontSize']);
+            }
+            // A float's box (if any) doesn't carry across a page break -
+            // once we've moved to a fresh page, the continuation always
+            // gets the full page width/height, matching what happens
+            // when no new page was needed above. Without this reset,
+            // the OLD float-derived edgeX/edgeY/startX kept constraining
+            // the stream on every subsequent page too.
+            $orphanStream->setStartX($textX);
+            $orphanStream->setEdgeX($textRight);
+            $orphanStream->setEdgeY($this->pageMargins['bottom']);
+            $orphanStream->setStartY($orphanStream->getCurrentY());
+
+            $orphanStream->setCurrentX($textX);
+            $this->page->addTextStream($orphanStream);
+            $drawn[] = [$this->page, $orphanStream];
+
+            $orphanStream = clone $orphanStream;
+            $hasOrphans = true;
+        }
+
+        // The block ends at the bottom of its last line: a block on one page is
+        // its lines times the line height tall
+        if ($hasOrphans) {
+            $this->yOverride = (int)round(
+                $orphanStream->getCurrentY() + $styles['fontSize'] + $halfLeading - $styles['lineHeight']
+            );
+        } else {
+            // measureHeight() counts the first line as the first run's font size - that line is a line height instead
+            $runs      = $textStream->getTextStreams();
+            $firstSize = !empty($runs) ? $runs[array_key_first($runs)]['size'] : $styles['fontSize'];
+            $this->yOverride = null;
+            $this->y += (int)round(
+                $textStream->measureHeight($this->document->getFonts()) - $firstSize + $styles['lineHeight']
+            );
+        }
+
+        $this->addBlockLinks($drawn);
+
+        if ($hasBox) {
+            $this->closeBox();
+        }
+
+        $this->collapseMargin($styles['marginBottom']);
+    }
+
+    /**
+     * Resolve an internal href to the [sourceKey, id] targets it could mean, in order - '#id' in the
+     * current page; for a path, a page named exactly that path, then the file at that path relative to
+     * the current file - or none if it can't target anything
+     *
+     * @param  string $href
+     * @return array
+     */
+    protected function resolveHref(string $href): array
+    {
+        $parts = explode('#', $href, 2);
+        $path  = (string)preg_replace('/\?.*$/', '', $parts[0]);
+        $id    = $parts[1] ?? '';
+
+        if ($path === '') {
+            return ($id !== '') ? [[$this->sourceKey, $id]] : [];
+        }
+
+        $candidates = [[$path, $id]];
+
+        // A file is only a target from a file - a string's HTML has no folder to resolve it from
+        if ($this->source !== null) {
+            $file = realpath(dirname($this->source) . DIRECTORY_SEPARATOR . rawurldecode($path));
+            if ($file !== false) {
+                $candidates[] = [$file, $id];
+            }
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Record the targets waiting for content at where it landed, on the current page - the table
+     * and form layouts call this just before drawing their first row or line, once its page is known
+     *
+     * @param  int $y
+     * @return void
+     */
+    public function recordPendingTargets(int $y): void
+    {
+        $this->blockTarget = ['page' => (int)$this->document->getCurrentPage(), 'y' => $y];
+
+        foreach ($this->pendingTargets as [$sourceKey, $id]) {
+            // The first element with an id wins, as in a browser
+            if (!isset($this->targets[$sourceKey][$id])) {
+                $this->targets[$sourceKey][$id] = $this->blockTarget;
+            }
+        }
+        $this->pendingTargets = [];
+    }
+
+    /**
+     * Add each waiting internal link whose target has landed, jumping to the target's page with
+     * its top at the top of the viewer; the rest keep waiting for later process() calls
+     *
+     * @return void
+     */
+    protected function addResolvedLinks(): void
+    {
+        foreach ($this->pendingLinks as $k => $link) {
+            // The first of its targets that has landed
+            $target = null;
+            foreach ($link['candidates'] as [$sourceKey, $id]) {
+                if (isset($this->targets[$sourceKey][$id])) {
+                    $target = $this->targets[$sourceKey][$id];
+                    break;
+                }
+            }
+            if ($target !== null) {
+                $box    = $link['box'];
+                $annot  = new Document\Page\Annotation\Link($box['width'], $box['height'], 0, $target['y']);
+                $annot->setPageTarget($target['page'])
+                    ->setBorderWidth(0);
+                $link['page']->addLink($annot, $box['x'], $box['y']);
+                unset($this->pendingLinks[$k]);
+            }
+        }
+    }
+
+    /**
+     * Build a left-aligned text stream of a node's own text and its inline children, laid out as a
+     * paragraph's text is - for a table cell. Its links are kept for addBlockLinks(); without
+     * $record, inline ids aren't recorded as link targets (for measuring, before it's drawn)
+     *
+     * @param  Child $node
+     * @param  array $styles
+     * @param  float $startX
+     * @param  float $startY
+     * @param  float $edgeX
+     * @param  bool  $record
+     * @return Document\Page\Text\Stream
+     */
+    public function createInlineStream(
+        Child $node, array $styles, float $startX, float $startY, float $edgeX, bool $record
+    ): Document\Page\Text\Stream
+    {
+        $blockTarget = $this->blockTarget;
+        if (!$record) {
+            $this->blockTarget = null;
+        }
+
+        $this->blockLinks = [];
+        $textStream = new Document\Page\Text\Stream($startX, $startY, $edgeX);
+        $textStream->setExactSpacing();
+        $textStream->setCurrentStyle(
+            $styles['currentFont'],
+            $styles['fontSize'],
+            new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2])
+        );
+        if (!empty($node->getNodeValue())) {
+            $this->addRunText($textStream, $node->getNodeValue(), $styles);
+        }
+        if ($node->hasChildNodes()) {
+            $this->addNestedInlineText($textStream, $node->getChildNodes(), $styles);
+        }
+
+        $this->blockTarget = $blockTarget;
+
+        return $textStream;
+    }
+
+    /**
+     * Make the current text block's links clickable, in every stream the block was drawn in -
+     * one annotation per line segment of each link's text
+     *
+     * @param  array $drawn  each as [Document\Page $page, Document\Page\Text\Stream $stream]
+     * @return void
+     */
+    public function addBlockLinks(array $drawn): void
+    {
+        foreach ($this->blockLinks as $link) {
+            // A script has nothing for a PDF viewer to run - its text stays plain
+            if (stripos($link['href'], 'javascript:') === 0) {
+                continue;
+            }
+            // A URL scheme (https:, mailto:, ...) makes a link external
+            $external = (bool)preg_match('/^[a-zA-Z][a-zA-Z0-9+.\-]*:/', $link['href']);
+            $targets  = ($external) ? [] : $this->resolveHref($link['href']);
+            if (!$external && empty($targets)) {
+                continue;
+            }
+            foreach ($drawn as [$page, $stream]) {
+                foreach ($stream->getRunBoxes($link['keys'], $this->document->getFonts()) as $box) {
+                    if ($external) {
+                        $url = new Document\Page\Annotation\Url($box['width'], $box['height'], $link['href']);
+                        $url->setBorderWidth(0);
+                        $page->addUrl($url, $box['x'], $box['y']);
+                    } else {
+                        $this->pendingLinks[] = ['page' => $page, 'box' => $box, 'candidates' => $targets];
+                    }
+                }
+            }
+        }
+
+        $this->blockLinks = [];
     }
 
     /**
@@ -966,21 +1890,87 @@ class Parser
     protected function addNestedInlineText(Document\Page\Text\Stream $textStream, array $nodes, array $parentStyles): void
     {
         foreach ($nodes as $node) {
+            // A link's text is every run added from here to the end of the <a>
+            $href      = (($node->getNodeName() == 'a') && $node->hasAttribute('href')) ? trim((string)$node->getAttribute('href')) : '';
+            $linkStart = count($textStream->getTextStreams());
+
+            // An inline id, or an <a name>, targets the text block it's in
+            $id = trim((string)($node->getAttribute('id') ?? ''));
+            if (($id === '') && ($node->getNodeName() == 'a')) {
+                $id = trim((string)($node->getAttribute('name') ?? ''));
+            }
+            if (($id !== '') && ($this->blockTarget !== null) && !isset($this->targets[$this->sourceKey][$id])) {
+                $this->targets[$this->sourceKey][$id] = $this->blockTarget;
+            }
+
             $styles = $this->prepareNodeStyles($node->getNodeName(), $node->getAttributes(), $parentStyles);
             $textStream->setCurrentStyle(
                 $styles['currentFont'],
                 $styles['fontSize'],
                 new Color\Rgb($styles['color'][0], $styles['color'][1], $styles['color'][2])
             );
-            $streamY = $styles['lineHeight'] ?? null;
-            if (!empty($node->getNodeValue())) {
-                $textStream->addText($node->getNodeValue(), $streamY, ($node->getNodeName() == 'br'));
+            // A <br> has no text of its own - it's a line break, and the text after it is the next node
+            if ($node->getNodeName() == 'br') {
+                $this->addRunText($textStream, (string)$node->getNodeValue(), $styles, true);
+            } else if (!empty($node->getNodeValue())) {
+                $this->addRunText($textStream, $node->getNodeValue(), $styles);
             }
 
             if ($node->hasChildNodes()) {
+                $this->pushElement($node->getNodeName(), $node->getAttributes());
                 $this->addNestedInlineText($textStream, $node->getChildNodes(), $styles);
+                $this->popElement();
+            }
+
+            $linkEnd = count($textStream->getTextStreams());
+            if (($href !== '') && ($href !== '#') && ($linkEnd > $linkStart)) {
+                $this->blockLinks[] = ['href' => $href, 'keys' => range($linkStart, $linkEnd - 1)];
             }
         }
+    }
+
+    /**
+     * Add a run of text to a stream, as its CSS white-space says: under 'normal', every
+     * run of whitespace (newlines included) is one space; under 'pre', each newline
+     * starts a new line, spaces are kept, and a tab moves to the next multiple of 4 columns
+     *
+     * @param  Document\Page\Text\Stream $stream
+     * @param  string                    $text
+     * @param  array                     $styles
+     * @param  bool                      $newLine
+     * @return void
+     */
+    protected function addRunText(Document\Page\Text\Stream $stream, string $text, array $styles, bool $newLine = false): void
+    {
+        $lineHeight = $styles['lineHeight'] ?? null;
+
+        if ($styles['whiteSpace'] != 'pre') {
+            $stream->addText((string)preg_replace('/[ \t\r\n\f]+/', ' ', $text), $lineHeight, $newLine);
+            return;
+        }
+
+        foreach ($this->splitPreLines($text) as $i => $line) {
+            $stream->addText($line, $lineHeight, (($i > 0) || $newLine), true);
+        }
+    }
+
+    /**
+     * Split 'white-space: pre' text into its lines, with each tab expanded to the
+     * next multiple of 4 columns
+     *
+     * @param  string $text
+     * @return array
+     */
+    public function splitPreLines(string $text): array
+    {
+        $lines = explode("\n", str_replace(["\r\n", "\r"], "\n", $text));
+        foreach ($lines as $i => $line) {
+            while (($tab = strpos($line, "\t")) !== false) {
+                $line = substr($line, 0, $tab) . str_repeat(' ', 4 - ($tab % 4)) . substr($line, $tab + 1);
+            }
+            $lines[$i] = $line;
+        }
+        return $lines;
     }
 
     /**
@@ -1039,36 +2029,43 @@ class Parser
     protected function createDefaultStyles(): void
     {
         $h1 = new Css\Selector('h1');
+        $h1['margin-top']    = '18px';
         $h1['margin-bottom'] = '18px';
         $h1['font-size']     = '32px';
         $h1['font-weight']   = 'bold';
 
         $h2 = new Css\Selector('h2');
+        $h2['margin-top']    = '18px';
         $h2['margin-bottom'] = '18px';
         $h2['font-size']     = '28px';
         $h2['font-weight']   = 'bold';
 
         $h3 = new Css\Selector('h3');
+        $h3['margin-top']    = '16px';
         $h3['margin-bottom'] = '16px';
         $h3['font-size']     = '24px';
         $h3['font-weight']   = 'bold';
 
         $h4 = new Css\Selector('h4');
+        $h4['margin-top']    = '14px';
         $h4['margin-bottom'] = '14px';
         $h4['font-size']     = '20px';
         $h4['font-weight']   = 'bold';
 
         $h5 = new Css\Selector('h5');
+        $h5['margin-top']    = '12px';
         $h5['margin-bottom'] = '12px';
         $h5['font-size']     = '16px';
         $h5['font-weight']   = 'bold';
 
         $h6 = new Css\Selector('h6');
+        $h6['margin-top']    = '10px';
         $h6['margin-bottom'] = '10px';
         $h6['font-size']     = '14px';
         $h6['font-weight']   = 'bold';
 
         $p = new Css\Selector('p');
+        $p['margin-top']    = '24px';
         $p['margin-bottom'] = '24px';
         $p['font-size']     = '12px';
 
@@ -1081,8 +2078,45 @@ class Parser
         $em = new Css\Selector('em');
         $em['font-style'] = 'italic';
 
+        $b = new Css\Selector('b');
+        $b['font-weight'] = 'bold';
+
+        $i = new Css\Selector('i');
+        $i['font-style'] = 'italic';
+
+        $th = new Css\Selector('th');
+        $th['font-weight'] = 'bold';
+
+        $ul = new Css\Selector('ul');
+        $ul['padding-left']  = '30px';
+        $ul['margin-top']    = '12px';
+        $ul['margin-bottom'] = '12px';
+
+        $ol = new Css\Selector('ol');
+        $ol['padding-left']  = '30px';
+        $ol['margin-top']    = '12px';
+        $ol['margin-bottom'] = '12px';
+
+        $pre = new Css\Selector('pre');
+        $pre['font-family']   = 'Courier';
+        $pre['font-size']     = '10px';
+        $pre['line-height']   = '13px';
+        $pre['margin-top']    = '12px';
+        $pre['margin-bottom'] = '12px';
+        $pre['white-space']   = 'pre';
+
+        $code = new Css\Selector('code');
+        $code['font-family'] = 'Courier';
+
+        // A browser's 40px blockquote indent, in points, as for lists
+        $blockquote = new Css\Selector('blockquote');
+        $blockquote['margin-left']   = '30px';
+        $blockquote['margin-right']  = '30px';
+        $blockquote['margin-top']    = '12px';
+        $blockquote['margin-bottom'] = '12px';
+
         $this->css = new Css\Css();
-        $this->css->addSelectors([$h1, $h2, $h3, $h4, $h5, $h6, $p, $a, $strong, $em]);
+        $this->css->addSelectors([$h1, $h2, $h3, $h4, $h5, $h6, $p, $a, $strong, $em, $b, $i, $th, $ul, $ol, $pre, $code, $blockquote]);
 
         if (!($this->document->hasFont('Arial'))) {
             $this->document->addFont(new Document\Font('Arial'));
@@ -1125,12 +2159,17 @@ class Parser
             'currentFont'   => null,
             'fontFamily'    => $currentStyles['fontFamily'] ?? $this->defaultStyles['font-family'],
             'fontSize'      => $currentStyles['fontSize'] ?? $this->defaultStyles['font-size'],
-            'fontWeight'    => $currentStyles['fontWeight'] ?? $this->defaultStyles['font-weight'],
+            'fontWeight'    => $currentStyles['fontWeight'] ?? FontFace::weight($this->defaultStyles['font-weight']),
+            'fontStyle'     => $currentStyles['fontStyle'] ?? 'normal',
             'float'         => null,
             'width'         => null,
             'height'        => null,
+            'maxWidth'      => null,
             'color'         => $currentStyles['color'] ?? $this->defaultStyles['color'],
-            'lineHeight'    => $currentStyles['lineHeight'] ?? $this->defaultStyles['line-height'],
+            // A factor (unitless or 'normal') is inherited as the factor, any other line height as points
+            'lineHeight'       => $currentStyles['lineHeight'] ?? null,
+            'lineHeightFactor' => isset($currentStyles['lineHeight']) ? ($currentStyles['lineHeightFactor'] ?? null) : null,
+            'lineHeightEm'     => null,
             'marginTop'     => 0,
             'paddingTop'    => 0,
             'marginRight'   => 0,
@@ -1142,47 +2181,53 @@ class Parser
             'textAlign'       => null,
             'borderWidth'     => 0,
             'borderColor'     => [0, 0, 0],
-            'backgroundColor' => null
+            'backgroundColor' => null,
+            'listStyleType'   => $currentStyles['listStyleType'] ?? null,
+            'whiteSpace'      => $currentStyles['whiteSpace'] ?? 'normal'
         ];
+        if ($styles['lineHeight'] === null) {
+            $default = $this->parseLineHeight((string)$this->defaultStyles['line-height']) ?? ['points' => null, 'factor' => 1.2, 'em' => null];
+            $styles['lineHeight']       = $default['points'];
+            $styles['lineHeightFactor'] = $default['factor'];
+            $styles['lineHeightEm']     = $default['em'];
+        }
+
+        // bolder and lighter are relative to the parent's weight, not to a heading's or an earlier rule's
+        $inheritedWeight = $styles['fontWeight'];
 
         if (in_array($name, ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])) {
             switch ($name) {
                 case 'h1':
                     $styles['fontSize']   = round($styles['fontSize'] * 2.67); // 32
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
                 case 'h2':
                     $styles['fontSize']   = round($styles['fontSize'] * 2.33);  // 28
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
                 case 'h3':
                     $styles['fontSize']   = $styles['fontSize'] * 2;  // 24
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
                 case 'h4':
                     $styles['fontSize']   = round($styles['fontSize'] * 1.67); // 20
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
                 case 'h5':
                     $styles['fontSize']   = round($styles['fontSize'] * 1.33);  // 16
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
                 case 'h6':
-                    $styles['fontWeight'] = 'bold';
+                    $styles['fontWeight'] = 700;
                     break;
             }
         }
 
-        if ($this->css->hasSelector($name)) {
-            $styles = $this->applySelectorProperties($styles, $this->css[$name]);
-        }
-
-        if (isset($attribs['id']) && $this->css->hasSelector('#' . $attribs['id'])) {
-            $styles = $this->applySelectorProperties($styles, $this->css['#' . $attribs['id']]);
-        }
-
-        if (isset($attribs['class']) && $this->css->hasSelector('.' . $attribs['class'])) {
-            $styles = $this->applySelectorProperties($styles, $this->css['.' . $attribs['class']]);
+        // Every selector that matches the element, given the elements it's nested in,
+        // applied in cascade order - lowest specificity first, so the last value wins
+        $elements = array_merge([$this->createElement($name, $attribs)], $this->elements);
+        foreach ($this->css->getMatchingSelectors($elements) as $selector) {
+            $styles = $this->applySelectorProperties($styles, $selector, $inheritedWeight);
         }
 
         // Inline style="..." takes precedence over tag/#id/.class selectors,
@@ -1190,7 +2235,7 @@ class Parser
         if (!empty($attribs['style'])) {
             $inlineSelector = Css\Css::parseString('.__inline__{' . $attribs['style'] . '}')->getSelector('.__inline__');
             if ($inlineSelector !== null) {
-                $styles = $this->applySelectorProperties($styles, $inlineSelector);
+                $styles = $this->applySelectorProperties($styles, $inlineSelector, $inheritedWeight);
             }
         }
 
@@ -1198,7 +2243,12 @@ class Parser
             $fonts = explode(',', $styles['fontFamily']);
             foreach ($fonts as $font) {
                 $font = trim($font);
-                if ($this->document->hasFont($font)) {
+                // A generic family always resolves, to its standard font - unless a font
+                // earlier in the list already matched
+                if (isset(self::GENERIC_FONTS[strtolower($font)])) {
+                    $styles['currentFont'] ??= self::GENERIC_FONTS[strtolower($font)];
+                    break;
+                } else if ($this->document->hasFont($font)) {
                     $styles['currentFont'] = $font;
                     break;
                 } else if ($this->document->hasFont(str_replace(' ', '-', $font))) {
@@ -1215,20 +2265,8 @@ class Parser
 
         if ($styles['currentFont'] === null) {
             throw new Exception('Error: No available font has been detected.');
-        } else if ($styles['currentFont'] == 'sans-serif') {
-            $styles['currentFont'] = 'Arial';
-        } else if ($styles['currentFont'] == 'serif') {
-            $styles['currentFont'] = 'TimesNewRoman';
-        }
-
-        if ($styles['fontWeight'] == 'bold') {
-            if ($this->document->hasFont($styles['currentFont'] . 'Bold')) {
-                $styles['currentFont'] .= 'Bold';
-            } else if ($this->document->hasFont($styles['currentFont'] . '-Bold')) {
-                $styles['currentFont'] .= '-Bold';
-            } else if ($this->document->hasFont($styles['currentFont'] . ',Bold')) {
-                $styles['currentFont'] .= ',Bold';
-            }
+        } else if (isset(self::GENERIC_FONTS[strtolower($styles['currentFont'])])) {
+            $styles['currentFont'] = self::GENERIC_FONTS[strtolower($styles['currentFont'])];
         }
 
         if (!($this->document->hasFont($styles['currentFont']))) {
@@ -1247,26 +2285,20 @@ class Parser
             } else {
                 throw new Exception('Error: The current font has not been added to the document.');
             }
-
-            if ($styles['fontWeight'] == 'bold') {
-                if ($this->document->hasFont($styles['currentFont'] . 'Bold')) {
-                    $styles['currentFont'] .= 'Bold';
-                } else if ($this->document->hasFont($styles['currentFont'] . '-Bold')) {
-                    $styles['currentFont'] .= '-Bold';
-                } else if ($this->document->hasFont($styles['currentFont'] . ',Bold')) {
-                    $styles['currentFont'] .= ',Bold';
-                } else if (in_array($styles['currentFont'] . 'Bold', $standardFonts)) {
-                    $styles['currentFont'] .= 'Bold';
-                    $this->document->addFont(new Document\Font($styles['currentFont']));
-                } else if (in_array($styles['currentFont'] . '-Bold', $standardFonts)) {
-                    $styles['currentFont'] .= '-Bold';
-                    $this->document->addFont(new Document\Font($styles['currentFont']));
-                } else if (in_array($styles['currentFont'] . ',Bold', $standardFonts)) {
-                    $styles['currentFont'] .= ',Bold';
-                    $this->document->addFont(new Document\Font($styles['currentFont']));
-                }
-            }
         }
+
+        // A line height relative to the font size is worked out from the element's own, final, font size
+        if ($styles['lineHeightFactor'] !== null) {
+            $styles['lineHeight'] = $styles['lineHeightFactor'] * $styles['fontSize'];
+        } else if ($styles['lineHeightEm'] !== null) {
+            $styles['lineHeight']   = $styles['lineHeightEm'] * $styles['fontSize'];
+            $styles['lineHeightEm'] = null;
+        }
+
+        // The face of the font's family for the weight and style
+        $styles['currentFont'] = FontFace::resolve(
+            $this->document, $styles['currentFont'], $styles['fontWeight'], ($styles['fontStyle'] == 'italic')
+        );
 
         return $styles;
     }
@@ -1280,9 +2312,10 @@ class Parser
      *
      * @param  array         $styles
      * @param  Css\Selector  $selector
+     * @param  ?int          $inheritedWeight  the parent's weight, for bolder/lighter
      * @return array
      */
-    protected function applySelectorProperties(array $styles, Css\Selector $selector): array
+    protected function applySelectorProperties(array $styles, Css\Selector $selector, ?int $inheritedWeight = null): array
     {
         if ($selector->hasProperty('font-family')) {
             $styles['fontFamily'] = str_replace('"', '', $selector['font-family']);
@@ -1291,13 +2324,28 @@ class Parser
             $styles['fontSize'] = (int)$selector['font-size'];
         }
         if ($selector->hasProperty('font-weight')) {
-            $styles['fontWeight'] = $selector['font-weight'];
+            $styles['fontWeight'] = FontFace::weight((string)$selector['font-weight'], $inheritedWeight ?? $styles['fontWeight']);
+        }
+        if ($selector->hasProperty('font-style')) {
+            $fontStyle = strtolower(trim((string)$selector['font-style']));
+            if (in_array($fontStyle, ['italic', 'oblique'])) {
+                $styles['fontStyle'] = 'italic';
+            } else if ($fontStyle == 'normal') {
+                $styles['fontStyle'] = 'normal';
+            }
         }
         if ($selector->hasProperty('color')) {
             $styles['color'] = $selector['color'];
             if (is_string($styles['color'])) {
                 $styles['color'] = $this->parseCssColorToRgbArray($styles['color']);
             }
+        }
+        if ($selector->hasProperty('white-space')) {
+            // Only 'pre' keeps whitespace - any other value is treated as 'normal'
+            $styles['whiteSpace'] = (strtolower(trim((string)$selector['white-space'])) == 'pre') ? 'pre' : 'normal';
+        }
+        if ($selector->hasProperty('list-style-type')) {
+            $styles['listStyleType'] = strtolower(trim($selector['list-style-type']));
         }
         if ($selector->hasProperty('float')) {
             $styles['float'] = $selector['float'];
@@ -1308,10 +2356,20 @@ class Parser
         if ($selector->hasProperty('height')) {
             $styles['height'] = $selector['height'];
         }
-        if ($selector->hasProperty('line-height')) {
-            $styles['lineHeight'] = (int)$selector['line-height'];
+        if ($selector->hasProperty('max-width')) {
+            $styles['maxWidth'] = $selector['max-width'];
         }
-        if ((int)$selector['margin-top'] > 0) {
+        if ($selector->hasProperty('line-height')) {
+            $lineHeight = $this->parseLineHeight((string)$selector['line-height']);
+            if ($lineHeight !== null) {
+                $styles['lineHeight']       = $lineHeight['points'] ?? $styles['lineHeight'];
+                $styles['lineHeightFactor'] = $lineHeight['factor'];
+                $styles['lineHeightEm']     = $lineHeight['em'];
+            }
+        }
+        // isset() rather than > 0, so an explicit 0 overrides a default margin -
+        // pop-css's isset() also resolves the margin shorthand
+        if (isset($selector['margin-top'])) {
             $styles['marginTop'] = (int)$selector['margin-top'];
         }
         if ((int)$selector['padding-top'] > 0) {
@@ -1323,7 +2381,7 @@ class Parser
         if ((int)$selector['padding-right'] > 0) {
             $styles['paddingRight'] = (int)$selector['padding-right'];
         }
-        if ((int)$selector['margin-bottom'] > 0) {
+        if (isset($selector['margin-bottom'])) {
             $styles['marginBottom'] = (int)$selector['margin-bottom'];
         }
         if ((int)$selector['padding-bottom'] > 0) {
@@ -1370,6 +2428,103 @@ class Parser
             $this->x = $this->pageMargins['left'];
         }
         return $this->x;
+    }
+
+    /**
+     * Set the marker the next block drawn places on its first baseline - null clears it
+     *
+     * @param  ?array $marker
+     * @return Parser
+     */
+    public function setPendingMarker(?array $marker): Parser
+    {
+        $this->pendingMarker = $marker;
+        return $this;
+    }
+
+    /**
+     * Get the pending list item marker
+     *
+     * @return ?array
+     */
+    public function getPendingMarker(): ?array
+    {
+        return $this->pendingMarker;
+    }
+
+    /**
+     * Draw the pending list item marker, if there is one, and clear it
+     *
+     * Tables and forms call this as they draw their first row or control, after
+     * they have decided which page it goes on
+     *
+     * @param  float $baselineY
+     * @return void
+     */
+    public function drawPendingMarker(float $baselineY): void
+    {
+        if ($this->pendingMarker !== null) {
+            List\Layout::drawMarker($this->page, $this->pendingMarker, $baselineY);
+            $this->pendingMarker = null;
+        }
+    }
+
+    /**
+     * Push an element the next nodes are nested in, for selector matching
+     *
+     * @param  string $name
+     * @param  array  $attribs
+     * @return void
+     */
+    public function pushElement(string $name, array $attribs): void
+    {
+        array_unshift($this->elements, $this->createElement($name, $attribs));
+    }
+
+    /**
+     * Pop the nearest element pushed with pushElement()
+     *
+     * @return void
+     */
+    public function popElement(): void
+    {
+        array_shift($this->elements);
+    }
+
+    /**
+     * Create an element as pop-css's Matcher reads it
+     *
+     * @param  string $name
+     * @param  array  $attribs
+     * @return array
+     */
+    protected function createElement(string $name, array $attribs): array
+    {
+        return [
+            'tag'     => $name,
+            'id'      => $attribs['id'] ?? null,
+            'classes' => preg_split('/\s+/', trim((string)($attribs['class'] ?? '')), -1, PREG_SPLIT_NO_EMPTY)
+        ];
+    }
+
+    /**
+     * Get the left edge of the current block's margin box - an absolute x position
+     *
+     * @return int
+     */
+    public function getBlockLeft(): int
+    {
+        return $this->getCurrentX() + $this->indent;
+    }
+
+    /**
+     * Get the right edge of the text area - an absolute x position
+     *
+     * @return int
+     */
+    protected function getRightEdge(): int
+    {
+        return (int)($this->page->getWidth() - $this->pageMargins['right'] - $this->rightIndent);
     }
 
     /**
@@ -1429,6 +2584,27 @@ class Parser
         $this->document->addPage($this->page);
         $this->y = 0;
         return $this->page->getHeight() - $this->pageMargins['top'] - $this->y;
+    }
+
+    /**
+     * Move content that starts at $topY to a new page, with any box that was to start with it -
+     * returns the new page's top
+     *
+     * @param  int $topY
+     * @return int
+     */
+    protected function newPageWithBoxes(int $topY): int
+    {
+        $page     = $this->document->getCurrentPage();
+        $currentY = $this->newPage();
+        foreach ($this->boxes as $i => $box) {
+            if (($box['page'] === $page) && ($box['topY'] === $topY)) {
+                $this->boxes[$i]['topY']  = $currentY;
+                $this->boxes[$i]['page']  = $this->document->getCurrentPage();
+                $this->boxes[$i]['layer'] = 0;
+            }
+        }
+        return $currentY;
     }
 
     /**

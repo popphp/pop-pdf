@@ -134,6 +134,15 @@ interface PageInterface
     public function addPath(Page\Path $path): PageInterface;
 
     /**
+     * Add a background path to the Pdf page
+     *
+     * @param  Page\Path $path
+     * @param  ?int      $position
+     * @return PageInterface
+     */
+    public function addBackgroundPath(Page\Path $path, ?int $position = null): PageInterface;
+
+    /**
      * Get image objects
      *
      * @return array
@@ -162,6 +171,13 @@ interface PageInterface
     public function getPaths(): array;
 
     /**
+     * Get background path objects
+     *
+     * @return array
+     */
+    public function getBackgroundPaths(): array;
+
+    /**
      * Determine if the page has image objects
      *
      * @return bool
@@ -188,5 +204,12 @@ interface PageInterface
      * @return bool
      */
     public function hasPaths(): bool;
+
+    /**
+     * Determine if the page has background path objects
+     *
+     * @return bool
+     */
+    public function hasBackgroundPaths(): bool;
 
 }

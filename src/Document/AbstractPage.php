@@ -149,6 +149,12 @@ abstract class AbstractPage implements PageInterface
     protected array $paths = [];
 
     /**
+     * Background paths array - painted first, under everything else on the page
+     * @var array
+     */
+    protected array $backgroundPaths = [];
+
+    /**
      * Fields array
      * @var array
      */
@@ -271,6 +277,16 @@ abstract class AbstractPage implements PageInterface
     }
 
     /**
+     * Get background path objects
+     *
+     * @return array
+     */
+    public function getBackgroundPaths(): array
+    {
+        return $this->backgroundPaths;
+    }
+
+    /**
      * Get field objects
      *
      * @return array
@@ -328,6 +344,16 @@ abstract class AbstractPage implements PageInterface
     public function hasPaths(): bool
     {
         return (count($this->paths) > 0);
+    }
+
+    /**
+     * Determine if the page has background path objects
+     *
+     * @return bool
+     */
+    public function hasBackgroundPaths(): bool
+    {
+        return (count($this->backgroundPaths) > 0);
     }
 
     /**

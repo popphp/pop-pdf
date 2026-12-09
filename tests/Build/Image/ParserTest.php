@@ -194,4 +194,27 @@ class ParserTest extends TestCase
         $this->assertNotEmpty($image->getObjects());
     }
 
+    public function testPngWithSeveralDataChunksEmbedsAllOfThem()
+    {
+        // The image data is split across three IDAT chunks - all of it must be embedded, in order
+        $file  = __DIR__ . '/../../tmp/images/multi-idat.png';
+        $png   = file_get_contents($file);
+        $data  = '';
+        $pos   = 8;
+        while ($pos < strlen($png)) {
+            $length = unpack('N', substr($png, $pos, 4))[1];
+            if (substr($png, $pos + 4, 4) == 'IDAT') {
+                $data .= substr($png, $pos + 8, $length);
+            }
+            $pos += 12 + $length;
+        }
+
+        $image = Parser::createImageFromFile($file, 20, 600);
+        $image->setIndex(1);
+        $image->parse();
+        $object = $image->getObjects()[1];
+        $this->assertSame($data, substr($object->getStream(), $object->getLeadingEolLength()));
+        $this->assertStringContainsString('/Length ' . strlen($data), $object->getDefinition());
+    }
+
 }

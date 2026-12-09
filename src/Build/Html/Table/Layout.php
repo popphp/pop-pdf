@@ -66,7 +66,7 @@ class Layout
 
         $rowHeights = [];
         foreach ($rows as $rowIndex => $row) {
-            $rowHeights[$rowIndex] = self::measureRowHeight($parser, $row['cells'], $columnWidths, $styles);
+            $rowHeights[$rowIndex] = self::measureRowHeight($parser, $row['cells'], $columnWidths, $styles, $startX);
         }
 
         $headerRows = [];
@@ -148,8 +148,11 @@ class Layout
             foreach ($row['cells'] as $cell) {
                 $cellStyles = self::cellStyles($parser, $cell, $styles);
                 $fontObject = $parser->getDocument()->getFont($cellStyles['currentFont']);
-                $text       = self::cellText($cell);
-                $width      = ($text !== '') ? $fontObject->getStringWidth($text, $cellStyles['fontSize']) : 0;
+                $text       = self::cellText($cell, $cellStyles);
+                $width      = 0;
+                foreach (($cellStyles['whiteSpace'] == 'pre') ? $parser->splitPreLines($text) : [$text] as $line) {
+                    $width = max($width, ($line !== '') ? $fontObject->getStringWidth($line, $cellStyles['fontSize']) : 0);
+                }
                 $width     += $cellStyles['paddingLeft'] + $cellStyles['paddingRight'];
 
                 $perColumn = $width / $cell->getColSpan();
@@ -236,22 +239,26 @@ class Layout
      * @param  array  $cells
      * @param  array  $columnWidths
      * @param  array  $styles
+     * @param  int    $startX
      * @return float
      */
-    protected static function measureRowHeight(Parser $parser, array $cells, array $columnWidths, array $styles): float
+    protected static function measureRowHeight(Parser $parser, array $cells, array $columnWidths, array $styles, int $startX): float
     {
         $maxHeight = 0.0;
 
         foreach ($cells as $cell) {
             $cellStyles = self::cellStyles($parser, $cell, $styles);
-            $fontObject = $parser->getDocument()->getFont($cellStyles['currentFont']);
-            $cellWidth  = max(1.0, self::spanWidth($columnWidths, $cell) - $cellStyles['paddingLeft'] - $cellStyles['paddingRight']);
+            $textWidth  = max(1.0, self::spanWidth($columnWidths, $cell) - $cellStyles['paddingLeft'] - $cellStyles['paddingRight']);
+            $textX      = $startX + self::widthBeforeColumn($columnWidths, $cell->getCol()) + $cellStyles['paddingLeft'];
 
-            $text      = self::cellText($cell);
-            $lines     = ($text !== '') ? $parser->getStringLines($text, $cellStyles['fontSize'], (int) $cellWidth, $fontObject) : [];
-            $lineCount = max(1, count($lines));
+            // Laid out at the x it's drawn at, so it wraps exactly as it's drawn - without recording link targets
+            $stream     = self::cellStream($parser, $cell, $cellStyles, $textX, 0.0, self::cellTextEdge($textX, $textWidth), false);
+            // measureHeight() counts the first line as the first run's font size - that line is a line height instead
+            $runs       = $stream->getTextStreams();
+            $firstSize  = !empty($runs) ? $runs[array_key_first($runs)]['size'] : $cellStyles['fontSize'];
+            $textHeight = $stream->measureHeight($parser->getDocument()->getFonts()) - $firstSize + $cellStyles['lineHeight'];
 
-            $height    = ($lineCount * $cellStyles['lineHeight']) + $cellStyles['paddingTop'] + $cellStyles['paddingBottom'];
+            $height    = $textHeight + $cellStyles['paddingTop'] + $cellStyles['paddingBottom'];
             $maxHeight = max($maxHeight, $height);
         }
 
@@ -272,6 +279,9 @@ class Layout
      */
     protected static function drawRow(Parser $parser, array $cells, array $columnWidths, array $styles, int $startX, float $rowTopY, array $rowHeights): void
     {
+        // A link target on the table, or before it, lands on that row too
+        $parser->recordPendingTargets((int) $rowTopY);
+
         foreach ($cells as $cell) {
             $cellX      = $startX + self::widthBeforeColumn($columnWidths, $cell->getCol());
             $cellWidth  = self::spanWidth($columnWidths, $cell);
@@ -280,22 +290,22 @@ class Layout
 
             $parser->drawBox($cellX, $rowTopY, $cellWidth, $cellHeight, $cellStyles);
 
-            $text = self::cellText($cell);
-            if ($text === '') {
-                continue;
-            }
+            // The cell's text is laid out as a paragraph's is - formatting, and links that work
+            $textWidth = max(1.0, $cellWidth - $cellStyles['paddingLeft'] - $cellStyles['paddingRight']);
+            $textX     = $cellX + $cellStyles['paddingLeft'];
+            // Each line is a line-height tall with the text centred in it, as in a paragraph
+            $textY     = $rowTopY - $cellStyles['paddingTop'] - (($cellStyles['lineHeight'] - $cellStyles['fontSize']) / 2)
+                - $cellStyles['fontSize'];
 
-            $fontObject = $parser->getDocument()->getFont($cellStyles['currentFont']);
-            $textWidth  = max(1.0, $cellWidth - $cellStyles['paddingLeft'] - $cellStyles['paddingRight']);
-            $lines      = $parser->getStringLines($text, $cellStyles['fontSize'], (int) $textWidth, $fontObject);
+            // A list item's marker goes on the first cell's baseline in the table's first row, on
+            // whichever page that row landed - it's drawn once, so later cells and rows leave it
+            $parser->drawPendingMarker($textY);
+            $stream    = self::cellStream($parser, $cell, $cellStyles, $textX, $textY, self::cellTextEdge($textX, $textWidth), true);
 
-            $textX = $cellX + $cellStyles['paddingLeft'];
-            $textY = $rowTopY - $cellStyles['paddingTop'] - $cellStyles['fontSize'];
-
-            foreach ($lines as $i => $line) {
-                $lineText = new Document\Page\Text($line, $cellStyles['fontSize']);
-                $lineText->setFillColor(new Color\Rgb($cellStyles['color'][0], $cellStyles['color'][1], $cellStyles['color'][2]));
-                $parser->getPage()->addText($lineText, $cellStyles['currentFont'], $textX, $textY - ($i * $cellStyles['lineHeight']));
+            if ($stream->hasTextStreams()) {
+                $page = $parser->getPage();
+                $page->addTextStream($stream);
+                $parser->addBlockLinks([[$page, $stream]]);
             }
         }
     }
@@ -310,8 +320,84 @@ class Layout
      */
     protected static function cellStyles(Parser $parser, Cell $cell, array $parentStyles): array
     {
-        $node = $cell->getNode();
-        return $parser->prepareNodeStyles($node->getNodeName(), $node->getAttributes(), $parentStyles);
+        $node      = $cell->getNode();
+        $ancestors = self::cellAncestors($cell);
+        foreach (array_reverse($ancestors) as $ancestor) {
+            $parser->pushElement($ancestor->getNodeName(), $ancestor->getAttributes());
+        }
+
+        $styles = $parser->prepareNodeStyles($node->getNodeName(), $node->getAttributes(), $parentStyles);
+
+        foreach ($ancestors as $ancestor) {
+            $parser->popElement();
+        }
+
+        return $styles;
+    }
+
+    /**
+     * A cell's <tr>, and its <thead>/<tbody>/<tfoot> when it has one - the elements between it and
+     * the <table> the parser already pushed, nearest first
+     *
+     * @param  Cell $cell
+     * @return array
+     */
+    protected static function cellAncestors(Cell $cell): array
+    {
+        $ancestors = [];
+        $parent    = $cell->getNode()->getParent();
+        while (($parent instanceof Child) && ($parent->getNodeName() !== 'table')) {
+            $ancestors[] = $parent;
+            $parent      = $parent->getParent();
+        }
+        return $ancestors;
+    }
+
+    /**
+     * The x a cell's text wraps at - a line fits when its width is at most the whole points of the
+     * text width, as cell text has always wrapped; a text stream wraps at or past its edge
+     *
+     * @param  float $textX
+     * @param  float $textWidth
+     * @return float
+     */
+    protected static function cellTextEdge(float $textX, float $textWidth): float
+    {
+        return $textX + floor($textWidth) + 0.001;
+    }
+
+    /**
+     * Lay out a cell's text in a stream, with the cell and its ancestors as the context its
+     * inline elements' styles are matched in
+     *
+     * @param  Parser $parser
+     * @param  Cell   $cell
+     * @param  array  $cellStyles
+     * @param  float  $x
+     * @param  float  $y
+     * @param  float  $edgeX
+     * @param  bool   $record
+     * @return Document\Page\Text\Stream
+     */
+    protected static function cellStream(
+        Parser $parser, Cell $cell, array $cellStyles, float $x, float $y, float $edgeX, bool $record
+    ): Document\Page\Text\Stream
+    {
+        $node      = $cell->getNode();
+        $ancestors = self::cellAncestors($cell);
+        foreach (array_reverse($ancestors) as $ancestor) {
+            $parser->pushElement($ancestor->getNodeName(), $ancestor->getAttributes());
+        }
+        $parser->pushElement($node->getNodeName(), $node->getAttributes());
+
+        $stream = $parser->createInlineStream($node, $cellStyles, $x, $y, $edgeX, $record);
+
+        $parser->popElement();
+        foreach ($ancestors as $ancestor) {
+            $parser->popElement();
+        }
+
+        return $stream;
     }
 
     /**
@@ -321,14 +407,20 @@ class Layout
      * mode, which normalizes every '.' into '. ' (sentence-punctuation
      * spacing) - correct for prose, but it mangles decimal numbers like
      * "$19.99" into "$19. 99". Whitespace/newlines from HTML source
-     * formatting are collapsed here instead, without that side effect.
+     * formatting are collapsed here instead, without that side effect -
+     * unless the cell is 'white-space: pre', which keeps them.
      *
-     * @param  Cell $cell
+     * @param  Cell  $cell
+     * @param  array $cellStyles
      * @return string
      */
-    protected static function cellText(Cell $cell): string
+    protected static function cellText(Cell $cell, array $cellStyles): string
     {
-        return trim(preg_replace('/\s+/', ' ', $cell->getNode()->getTextContent(false)));
+        $text = $cell->getNode()->getTextContent(false);
+        if ($cellStyles['whiteSpace'] == 'pre') {
+            return rtrim($text);
+        }
+        return trim(preg_replace('/\s+/', ' ', $text));
     }
 
     /**

@@ -39,6 +39,7 @@ pop-pdf
 * [Annotations](#annotations)
     - [URLs](#urls)
     - [Internal](#internal)
+* [Bookmarks](#bookmarks)
 * [Forms](#forms)
 * [HTML](#html)
 
@@ -1046,6 +1047,15 @@ $document->addPage($page);
 Pdf::writeToFile($document, 'my-document.pdf');
 ```
 
+A page paints its images first, then its paths, then its text. To paint a path under everything else on the page,
+images included (a background, for example), add it with `addBackgroundPath()` instead. Background paths are
+painted in their own order, and the optional second argument inserts one at a position in that order:
+
+```php
+$page->addBackgroundPath($path);    // painted under the page's images, paths and text
+$page->addBackgroundPath($under, 0); // painted under every other background path
+```
+
 The methods to control color and style include:
 
 - `setFillColor(Color\ColorInterface $color): Path`
@@ -1185,6 +1195,42 @@ $page1->addLink($link, 50, 742);
 
 Pdf::writeToFile($document, 'my-document.pdf');
 ```
+
+[Top](#pop-pdf)
+
+Bookmarks
+---------
+
+Bookmarks are the list a PDF viewer shows in its sidebar (the PDF specification calls it the document
+"outline"). Each bookmark has a title, the page it jumps to (numbered from 1), and optionally the height on that
+page to show at the top of the viewer; without one, it jumps to the top of the page. Bookmarks can be nested
+to any depth:
+
+```php
+use Pop\Pdf\Pdf;
+use Pop\Pdf\Document;
+use Pop\Pdf\Document\Bookmark;
+use Pop\Pdf\Document\Page;
+
+$document = new Document();
+$document->createPage(Page::LETTER);
+$document->createPage(Page::LETTER);
+
+$start = new Bookmark('Getting started', 1);
+$start->addChild(new Bookmark('Installation', 1, 500))
+    ->addChild(new Bookmark('Configuration', 2));
+
+$document->addBookmark($start);
+$document->addBookmark(new Bookmark('Reference', 2, 300));
+
+Pdf::writeToFile($document, 'my-document.pdf');
+```
+
+A document with bookmarks opens with the viewer's bookmark sidebar showing, and every bookmark is shown
+expanded. Titles can use any characters, and an encrypted document's bookmark titles are encrypted with it. A
+bookmark that targets a page the document doesn't have throws a `Build\Exception` when the PDF is written, and
+so does a `Bookmark` object used more than once (each entry needs its own).
+Adding bookmarks to an imported PDF replaces any outline it already has.
 
 [Top](#pop-pdf)
 
@@ -1454,12 +1500,108 @@ $parser->parseHtml($html, __DIR__);
 $parser->process();
 ```
 
+### Line height
+
+`line-height` works as in a browser. Each line of a paragraph, heading, list item or table cell is a line height
+tall, with its text centred in it, so a block of three lines is three line heights tall:
+
+```css
+body { font-size: 10px; line-height: 1.6; }   /* 16pt lines */
+li   { line-height: 20px; }                   /* single-line list items 20pt apart */
+```
+
+A number with no unit, and `normal` (1.2), are a factor of each element's own font size, and are inherited as the
+factor, so a larger heading gets taller lines. `em` and `%` are worked out against the element's font size and
+inherited as that size. `rem` is relative to the parser's default font size (10, or whatever
+`setDefaultStyle('font-size', ...)` sets), so `1.75rem` is 17.5pt by default. `px` and `pt` are points. An element
+with no line height uses `normal`. A different default can be set with `setDefaultStyle('line-height', '1.5')`, in
+the same units.
+
+### Spaces around inline elements
+
+Text prints with the spaces the HTML has around inline elements such as `<strong>`, `<em>`, `<code>` and `<a>`:
+`Click <strong>Create</strong> (top right)` prints `Click Create (top right)`, and `foo<b>bar</b>baz` prints
+`foobarbaz`. Whitespace between block elements, list items and table cells adds nothing.
+
+The parser lays text out in `Text\Stream` objects with exact spacing turned on. A stream built by hand keeps its
+default, which adds a space after a run when the next run starts with a letter or a digit; call
+`setExactSpacing()` on it to join its runs exactly as given instead.
+
+### Font weights and italic
+
+`font-weight` takes `normal`, `bold`, a number from `100` to `900`, `bolder` or `lighter`, and `font-style` takes
+`italic`, `oblique` or `normal`. Both are inherited, and `<strong>`, `<b>` and `<th>` are bold and `<em>` and
+`<i>` italic by default. Styles set on `<html>` or `<body>`, such as `body { font-family: Brand-Regular; }`, are inherited by
+the whole page, and selectors such as `body p` or `body > h1` match.
+
+The parser picks the face of the font's family by name. The family is the font's name without a weight or style
+after a `-` or `,`, so `Brand-Regular` and `Brand-SemiBold` are both in the `Brand` family. A face's name is the
+family, then `-`, `,` or nothing, then the weight's name, then `Italic` or `Oblique` for italic:
+
+| Weight | Names                         |
+|--------|-------------------------------|
+| 100    | Thin, Hairline                |
+| 200    | ExtraLight, UltraLight        |
+| 300    | Light                         |
+| 400    | Regular, Normal, Book, Roman, or the family's name alone |
+| 500    | Medium                        |
+| 600    | SemiBold, DemiBold            |
+| 700    | Bold                          |
+| 800    | ExtraBold, UltraBold          |
+| 900    | Black, Heavy                  |
+
+So the standard fonts work as they are named - `Arial,BoldItalic`, `Courier-Oblique`, `Times-Bold` - and so does
+a family of embedded fonts:
+
+```php
+foreach (['Regular', 'Medium', 'SemiBold', 'Bold', 'Italic'] as $face) {
+    $document->addFont(new Font(__DIR__ . '/fonts/Brand-' . $face . '.ttf'));
+}
+
+$parser = new Parser($document);
+$parser->parseCss('p { font-family: Brand-Regular; } strong { font-weight: 600; }');
+```
+
+An embedded font goes by the PostScript name inside its file, which can differ from the file name; `getName()`
+on the `Font` gives it. `font-family` names a face the document has (or a standard font), which sets the family.
+`font-weight` and `font-style` then choose the face, so `font-family: Brand-SemiBold` with the default weight gives
+`Brand-Regular`.
+
+When the family has no face of the weight, the nearest one is used, as CSS does it: for `600` to `900` the next
+heavier face, then lighter ones; for `100` to `300` the next lighter face, then heavier ones; for `400` and `500`,
+`500` or `400`, then lighter, then heavier. When it has no italic face, the upright one is used. A font with no
+other faces, such as `Symbol`, is used as it is. An embedded font only switches to a standard font when none of the
+faces embedded with it fits, so an embedded `Arial-Black` stays `Arial-Black` rather than becoming the standard
+`Arial`.
+
+### Images
+
+An `<img>` is sized by its `width` or `height` attribute, or the CSS `width` or `height`, keeping its proportions.
+A percentage width is of the space where the image sits: between the page margins, or less inside a list item,
+callout or other indented block. `max-width` (in pixels or a percentage) shrinks a wider image, so this fits
+screenshots to the page:
+
+```css
+img { max-width: 100%; }
+```
+
+An image without a `max-width` is drawn at its size, even past the margin. An image that doesn't fit in the space
+left on a page moves to the top of the next one, and one taller than a whole page is shrunk to fit it. Its list
+marker and any link to it move with it.
+
+Sizing an image only changes its size on the page: its pixels are embedded as they are, so a large screenshot
+shown small stays sharp.
+
 ### Tables
 
 `<table>` elements are supported, including `colspan`/`rowspan`, and header rows (`<thead>`, or a row whose
 cells are all `<th>`) that automatically repeat if the table splits across a page break. Column widths are
 calculated from cell content, honoring an explicit CSS or HTML `width` first and distributing the remaining
 space proportionally across the rest.
+
+A cell's text is laid out like a paragraph's: bold, italic, `<code>` and links show in it, and links in cells are
+clickable. Cell text is left-aligned; `text-align` on a cell isn't applied. A block element inside a cell, such as
+a `<p>` or a list, is laid out as part of the cell's text.
 
 ```php
 $html = <<<HTML
@@ -1497,6 +1639,165 @@ table cells (e.g. a bordered `<div>`). Given a PDF page's fixed size (unlike a b
 a few limitations apply: no `border-collapse` (each cell's border is drawn independently), no nested tables,
 and a single row/cell taller than a full page renders best-effort on that page rather than splitting across a
 page break.
+
+### Lists and indentation
+
+Block elements nested inside other blocks (e.g. `<p>`s inside a `<div>`, `<article>` or `<li>`) are laid out as
+blocks of their own, and any text between them is laid out as a block too. Nested blocks inherit their
+container's font, size, weight, color and line height. `margin-left` and `padding-left` indent a block and
+everything inside it (`margin-right` and `padding-right` do the same on the right), and the indent continues
+across a page break.
+
+`margin-top` and `margin-bottom` space blocks apart. As in CSS, adjacent vertical margins collapse: the space
+between two blocks is the larger of the upper block's `margin-bottom` and the lower block's `margin-top`, not
+their sum, and margins collapse through containers and lists (except a box with padding or a border - see
+[Code blocks and callouts](#code-blocks-and-callouts)). A margin at the top of a page is dropped, as when
+a browser prints. Paragraphs, headings and lists have default top and bottom margins, and an explicit `0` (e.g.
+`p { margin-top: 0; }`) overrides them.
+
+`<ul>` and `<ol>` lists are indented (`padding-left: 30px` by default), with each `<li>` laid out as its own
+block and its marker placed on the item's first line. Lists can be nested, and an `<ol>` honors its `start`
+attribute:
+
+```php
+$html = <<<HTML
+<ol start="3">
+    <li><p>Run the migration:</p>
+        <ul>
+            <li>Check the output for errors</li>
+            <li>Then run <code>kettle serve</code></li>
+        </ul>
+    </li>
+    <li>Open the application in a browser</li>
+</ol>
+HTML;
+
+$parser = new Parser($document);
+$parser->parseHtml($html, __DIR__);
+$parser->process();
+```
+
+`<ol>` items are numbered (`1.`, `2.`, ...). `<ul>` items get a filled circle, then a hollow circle in a nested
+list, then a square at the third level and below. Bullets are drawn as shapes, so they don't depend on the
+font. The `list-style-type` CSS property overrides the marker, with these values supported: `disc`, `circle`,
+`square`, `decimal` and `none`; any other value falls back to the default. A few limitations apply:
+
+- A list nested inside another list has no margin above or below it, as in a browser, and CSS can't add one.
+- Only `list-style-type` is read, not the `list-style` shorthand.
+- `reversed` on `<ol>` and `value` on `<li>` aren't supported.
+- An empty `<li>` takes no space, though it still uses up its number.
+
+### Bookmarks from headings
+
+The parser can turn headings into [bookmarks](#bookmarks). `setBookmarkHeadings()` sets the deepest heading
+level that gets one (`0`, the default, turns them off):
+
+```php
+$parser = new Parser($document);
+$parser->setBookmarkHeadings(3)   // <h1> to <h3>
+    ->parseHtml($html, __DIR__);
+$parser->process();
+```
+
+Each bookmark's title is the heading's text, and it jumps to the top of the heading, on the page the heading
+lands on. A heading nests under the nearest heading of a higher level before it, so an `<h3>` straight after an
+`<h1>` nests directly under the `<h1>`. Bookmarks are added to the document after any it already has, so
+parsing several HTML files into one document builds one bookmark list across all of them. A heading with no
+text, or one that holds block elements, gets no bookmark.
+
+### Links
+
+`<a href>` links in the HTML are clickable in the PDF:
+
+- A URL (`https:`, `mailto:` or any other scheme) opens in the browser or mail program.
+- `#name` jumps to the element with `id="name"`, or to an `<a name="name">`, in the same HTML.
+- `other.html` and `other.html#name` jump to the start of another HTML file, or to an element in it, when that
+  file is parsed into the same document.
+- `/orders/creating-orders` and `/orders/creating-orders#totals` jump to a page parsed under that name, or to an
+  element in it.
+
+To link files to each other, parse them with one parser, calling `parseHtmlFile()` then `process()` for each:
+
+```php
+$parser = new Parser($document);
+foreach (['index.html', 'install.html', 'config.html'] as $file) {
+    $parser->parseHtmlFile(__DIR__ . '/site/' . $file);
+    $parser->process();
+}
+```
+
+HTML parsed from a string can be given a page name, as the third argument to `parseHtml()`. A link whose path
+(the part before `#`) is exactly a page's name jumps to that page, so a site's own addresses work as links:
+
+```php
+$parser = new Parser($document);
+foreach ($pages as $address => $html) {   // e.g. '/orders/creating-orders' => '<h1>Creating orders</h1>...'
+    $parser->parseHtml($html, __DIR__ . '/site', $address);
+    $parser->process();
+}
+```
+
+From a file, a relative `href` can also mean another file, resolved against the folder of the file it's in.
+When a page of that name and such a file are both parsed, the link goes to whichever is processed first, or to
+the page if both already are when the link is made. A link can point at a page or file parsed after it, or at an
+element further down. A jump puts the top of its target at the top of the viewer: for an element, the top of its
+first content; for a page or file, the top of its first content. An `id` on an inline element jumps to the
+paragraph it's in.
+
+A link whose target is never found, such as a missing `id` or a file that isn't parsed into the document, stays
+plain text, as does a `javascript:` link. HTML given as a string without a name, or read with `parseHtmlUri()`,
+has no file name, so its `#name` links work, and its links to named pages, but not its links to files.
+
+A link that wraps onto the next line or page is clickable on each, and so are links in table cells. Links in form
+text aren't clickable, and in centred or right-aligned text a link's clickable area may be offset from its words.
+No underline is added.
+
+### Code blocks and callouts
+
+Styles from a `<style>` block or stylesheet are matched as CSS matches them: descendant (`.note p`) and child
+(`.note > p`) selectors, compound selectors (`p.tip`) and elements with several classes (`class="callout tip"`)
+all apply. When several rules set the same property, the more specific one wins, then the later one, and an
+inline `style` attribute wins over all of them.
+
+Text is laid out as CSS `white-space` says. By default, whitespace in the source, newlines included, collapses
+to single spaces, so HTML written across several lines reads as normal text. `<pre>` (`white-space: pre`) keeps
+its lines and spacing instead: each newline starts a new line, and a tab moves to the next multiple of four
+columns. A line too long for the page wraps rather than running off it. `<pre>` and `<code>` are set in Courier,
+and `<pre>` at `10px` with a `13px` line height. The generic families `monospace`, `sans-serif` and `serif` map
+to Courier, Arial and Times New Roman, alone or in a list such as `font-family: Menlo, monospace`.
+
+A block with a `background-color`, a border, or top or bottom padding draws a box around all of its content:
+its paragraphs, lists and code blocks. `padding` sets the space inside the box on each side, and `margin-right`
+and `padding-right` narrow the content, as `margin-left` and `padding-left` already do. Margins inside a box
+with top or bottom padding or a border stay inside it; they collapse through a box with only a background. A box
+that crosses a page break is drawn in one piece per page. `<blockquote>` is indented on both sides by default.
+
+```php
+$html = <<<HTML
+<style>
+    .note { background-color: #eef4ff; border-width: 1px; border-color: #3366cc; padding: 10px 12px; }
+    .note p { margin: 6px 0; }
+</style>
+<div class="note">
+    <p><strong>Note:</strong> The migration must run first.</p>
+    <pre><code>php kettle migrate:run
+php kettle serve</code></pre>
+</div>
+HTML;
+
+$parser = new Parser($document);
+$parser->parseHtml($html, __DIR__);
+$parser->process();
+```
+
+A few limitations apply:
+
+- Inline `<code>` changes the font only; it has no background of its own.
+- `white-space` supports `normal` and `pre`; any other value is treated as `normal`.
+- In a table cell, `white-space: pre` applies when it's set on the cell itself (`<td style="white-space: pre;">`);
+  a `<pre>` inside a cell is laid out as normal text.
+- A form control's styles see its `<form>` and the elements above it, but not elements between the two.
+- `@media` blocks are ignored.
 
 ### Form markup
 

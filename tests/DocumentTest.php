@@ -375,4 +375,14 @@ class DocumentTest extends TestCase
         $this->assertSame([$form], $doc->getImportedForms());
     }
 
+    public function testAddBookmark()
+    {
+        $doc = new Document();
+        $this->assertFalse($doc->hasBookmarks());
+        $bookmark = new Document\Bookmark('Intro', 1);
+        $this->assertSame($doc, $doc->addBookmark($bookmark));
+        $this->assertTrue($doc->hasBookmarks());
+        $this->assertSame([$bookmark], $doc->getBookmarks());
+    }
+
 }

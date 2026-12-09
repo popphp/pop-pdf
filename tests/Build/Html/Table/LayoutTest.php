@@ -58,7 +58,7 @@ class LayoutTest extends TestCase
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
 
         $page = $parser->getDocument()->getPage(1);
-        $this->assertTrue($page->hasText());
+        $this->assertTrue($page->hasTextStreams());
     }
 
     public function testColumnWidthsRespectExplicitCssWidth()
@@ -78,7 +78,7 @@ class LayoutTest extends TestCase
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
 
         $page  = $parser->getDocument()->getPage(1);
-        $texts = $page->getText();
+        $texts = $this->cellTexts($page);
         $this->assertCount(2, $texts);
         $this->assertNotEquals($texts[0]['x'], $texts[1]['x']);
     }
@@ -102,8 +102,8 @@ class LayoutTest extends TestCase
         // The header text ("Col") must appear on more than one page.
         $pagesWithHeader = 0;
         for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
-            foreach ($doc->getPage($p)->getText() as $entry) {
-                if ($entry['text']->getString() === 'Col') {
+            foreach ($this->cellTexts($doc->getPage($p)) as $entry) {
+                if ($entry['string'] === 'Col') {
                     $pagesWithHeader++;
                     break;
                 }
@@ -143,7 +143,7 @@ class LayoutTest extends TestCase
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
 
         $page  = $parser->getDocument()->getPage(1);
-        $texts = $page->getText();
+        $texts = $this->cellTexts($page);
         $this->assertCount(2, $texts);
         $this->assertEquals(60, $texts[0]['x']);
         $this->assertEquals(360, $texts[1]['x']);
@@ -187,9 +187,9 @@ class LayoutTest extends TestCase
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
 
         $page  = $parser->getDocument()->getPage(1);
-        $texts = $page->getText();
+        $texts = $this->cellTexts($page);
         $this->assertCount(1, $texts);
-        $this->assertEquals('$19.99', $texts[0]['text']->getString());
+        $this->assertEquals('$19.99', $texts[0]['string']);
     }
 
     public function testRendersWhenNoPageHasBeenCreatedYet()
@@ -211,7 +211,7 @@ class LayoutTest extends TestCase
 
         $page = $parser->getDocument()->getPage(1);
         $this->assertNotNull($page);
-        $this->assertTrue($page->hasText());
+        $this->assertTrue($page->hasTextStreams());
     }
 
     public function testOversizedRowIsDrawnBestEffortAndHandsBackAFreshPage()
@@ -276,13 +276,13 @@ class LayoutTest extends TestCase
         $table     = $this->parseTable('<table><tr><td width="   ">A</td><td>B</td></tr></table>');
         $styles    = $this->baseStyles($parser);
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
-        $texts = $parser->getDocument()->getPage(1)->getText();
+        $texts = $this->cellTexts($parser->getDocument()->getPage(1));
 
         $parser2 = $this->makeParser();
         $table2  = $this->parseTable('<table><tr><td>A</td><td>B</td></tr></table>');
         $styles2 = $this->baseStyles($parser2);
         Layout::render($parser2, $table2, $styles2, 60, 400, $parser2->getCurrentY());
-        $texts2 = $parser2->getDocument()->getPage(1)->getText();
+        $texts2 = $this->cellTexts($parser2->getDocument()->getPage(1));
 
         $this->assertEquals($texts2[1]['x'], $texts[1]['x']);
     }
@@ -295,7 +295,7 @@ class LayoutTest extends TestCase
 
         Layout::render($parser, $table, $styles, 60, 400, $parser->getCurrentY());
 
-        $texts = $parser->getDocument()->getPage(1)->getText();
+        $texts = $this->cellTexts($parser->getDocument()->getPage(1));
         // 50% of a 400pt table is 200pt, so the second cell's text starts
         // at startX (60) + 200 = 260.
         $this->assertEquals(260, $texts[1]['x']);
@@ -325,6 +325,82 @@ class LayoutTest extends TestCase
 
         $result = $this->callLayoutStatic('calculateColumnWidths', [$parser, $grid, 400, []]);
         $this->assertEquals([], $result);
+    }
+
+    /**
+     * Each cell's text as the page draws it - a text stream per cell, from its first line's start
+     */
+    protected function cellTexts(\Pop\Pdf\Document\Page $page): array
+    {
+        $texts = [];
+        foreach ($page->getTextStreams() as $stream) {
+            $texts[] = [
+                'string' => implode(' ', array_column($stream->getTextStreams(), 'string')),
+                'x'      => $stream->getStartX(),
+                'y'      => $stream->getStartY()
+            ];
+        }
+        return $texts;
+    }
+
+    /**
+     * Each cell background's rectangle on a page, as ['x', 'bottom', 'right', 'top']
+     */
+    protected function cellBoxes(\Pop\Pdf\Document\Page $page): array
+    {
+        $boxes = [];
+        foreach (array_merge($page->getBackgroundPaths(), $page->getPaths()) as $path) {
+            foreach ($path->getStreams() as $stream) {
+                // The rectangle's corner is in its points; its width and height are in the stream
+                if (isset($stream['points'][0]) && preg_match('/\] (\S+) (\S+) re/', $stream['stream'], $m)) {
+                    $x = (float)$stream['points'][0]['x'];
+                    $y = (float)$stream['points'][0]['y'];
+                    $boxes[] = ['x' => $x, 'bottom' => $y, 'right' => $x + (float)$m[1], 'top' => $y + (float)$m[2]];
+                }
+            }
+        }
+        return $boxes;
+    }
+
+    public function testCellTextIsCentredInItsLine()
+    {
+        $doc   = Parser::parseString('<table><tr><td style="font-size: 10px; line-height: 20px; padding: 4px; background-color: #cccccc;">x</td></tr></table>')->process();
+        $boxes = $this->cellBoxes($doc->getPage(1));
+        $this->assertCount(1, $boxes);
+        $this->assertEqualsWithDelta(20 + 8, $boxes[0]['top'] - $boxes[0]['bottom'], 0.01);
+        $this->assertEqualsWithDelta($boxes[0]['top'] - 4 - 5 - 10, $this->cellTexts($doc->getPage(1))[0]['y'], 0.01);
+    }
+
+    public function testRepeatedHeaderAndMixedSizesStayInRow()
+    {
+        $rows = '';
+        for ($i = 1; $i <= 50; $i++) {
+            $rows .= '<tr><td style="font-size: 20px;">Big ' . $i . '</td><td>small ' . $i . '</td></tr>';
+        }
+        $doc = Parser::parseString('<style>td, th { background-color: #eeeeee; padding: 2px; }</style>' .
+            '<table><thead><tr><th>Head</th><th>Other</th></tr></thead><tbody>' . $rows . '</tbody></table>')->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            $page  = $doc->getPage($p);
+            $boxes = $this->cellBoxes($page);
+            $this->assertContains('Head', array_column($this->cellTexts($page), 'string'), "header on page {$p}");
+            foreach ($this->cellTexts($page) as $text) {
+                $inside = array_filter($boxes, fn($b) => ($text['x'] >= $b['x']) && ($text['x'] < $b['right']) &&
+                    ($text['y'] > $b['bottom']) && ($text['y'] < $b['top']));
+                $this->assertNotEmpty($inside, "'{$text['string']}' on page {$p} sits in its cell");
+            }
+        }
+    }
+
+    public function testListMarkerSitsOnTheFirstCellsBaseline()
+    {
+        foreach (['', 'td { padding: 6px; line-height: 20px; }'] as $css) {
+            $doc     = Parser::parseString('<style>' . $css . '</style><ol><li><table><tr><td>Cell</td><td>Other</td></tr></table></li></ol>')->process();
+            $markers = $doc->getPage(1)->getText();
+            $this->assertCount(1, $markers);
+            $this->assertEqualsWithDelta($this->cellTexts($doc->getPage(1))[0]['y'], $markers[0]['y'], 0.01, $css);
+        }
     }
 
 }

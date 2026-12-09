@@ -33,6 +33,13 @@ class UrlTest extends TestCase
         $this->assertStringContainsString('https://example.com/plain', $stream);
     }
 
+    public function testGetStreamEscapesThePlainUrl()
+    {
+        $url = new Url(100, 20, 'https://e.com/a(b\\c');
+        $stream = $url->getStream(5, 10, 20);
+        $this->assertStringContainsString('/URI (https://e.com/a\\(b\\\\c)', $stream);
+    }
+
     // Blocking qpdf + poppler verification - not just qpdf. Confirms the
     // encrypted annotation URI round-trips through a real password-protected
     // PDF and decrypts back to the exact original plaintext, and that

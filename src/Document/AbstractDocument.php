@@ -79,6 +79,12 @@ abstract class AbstractDocument implements DocumentInterface
     protected array $forms = [];
 
     /**
+     * Bookmarks array - the top-level entries of the document's bookmark list
+     * @var array
+     */
+    protected array $bookmarks = [];
+
+    /**
      * Current page
      * @var ?int
      */
@@ -452,6 +458,38 @@ abstract class AbstractDocument implements DocumentInterface
     {
         $this->forms[$form->getName()] = $form;
         return $this;
+    }
+
+    /**
+     * Add a top-level bookmark to the document
+     *
+     * @param  Bookmark $bookmark
+     * @return AbstractDocument
+     */
+    public function addBookmark(Bookmark $bookmark): AbstractDocument
+    {
+        $this->bookmarks[] = $bookmark;
+        return $this;
+    }
+
+    /**
+     * Get the document's top-level bookmarks
+     *
+     * @return array
+     */
+    public function getBookmarks(): array
+    {
+        return $this->bookmarks;
+    }
+
+    /**
+     * Determine if the document has bookmarks
+     *
+     * @return bool
+     */
+    public function hasBookmarks(): bool
+    {
+        return (count($this->bookmarks) > 0);
     }
 
     /**

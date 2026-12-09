@@ -163,7 +163,8 @@ class Wrap extends AbstractAlignment
 
         foreach ($stringAry as $key => $string) {
             $stringValue = ($string instanceof Page\Text) ? $string->getRawString() : $string;
-            if (($append) && !empty($curString)) {
+            // $append is only set when the previous entry left text in $curString
+            if ($append) {
                 $stringValue = $curString . ' ' . $stringValue;
                 $append      = false;
             }

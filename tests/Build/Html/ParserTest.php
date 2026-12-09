@@ -112,15 +112,15 @@ class ParserTest extends TestCase
         $html->setDefaultStyle('font-size', 'not-a-number');
     }
 
-    public function testSetDefaultStyleLineHeightIsCoercedToInt()
+    public function testSetDefaultStyleLineHeightInPoints()
     {
         $doc = new Document();
         $doc->addFont(new Document\Font('Arial'));
         $html = new Parser($doc);
-        $html->setDefaultStyle('line-height', '30');
+        $html->setDefaultStyle('line-height', '30px');
 
-        $this->assertSame(30, $html->getDefaultStyle('line-height'));
-        $this->assertSame(30, $html->prepareNodeStyles('div', [])['lineHeight']);
+        $this->assertSame('30px', $html->getDefaultStyle('line-height'));
+        $this->assertEqualsWithDelta(30, $html->prepareNodeStyles('div', [])['lineHeight'], 0.001);
     }
 
     public function testSetDefaultStyleLineHeightThrowsOnNonNumericValue()
@@ -363,8 +363,8 @@ class ParserTest extends TestCase
         $html->process();
 
         $page = $doc->getPage(1);
-        $this->assertTrue($page->hasPaths());
-        $this->assertGreaterThanOrEqual(2, count($page->getPaths())); // background fill + border stroke
+        $this->assertTrue($page->hasBackgroundPaths());
+        $this->assertGreaterThanOrEqual(2, count($page->getBackgroundPaths())); // background fill + border stroke
     }
 
     public function testDivWithRgbFunctionColorsRendersAPath()
@@ -382,8 +382,8 @@ class ParserTest extends TestCase
         $html->process();
 
         $page = $doc->getPage(1);
-        $this->assertTrue($page->hasPaths());
-        $this->assertGreaterThanOrEqual(2, count($page->getPaths())); // background fill + border stroke
+        $this->assertTrue($page->hasBackgroundPaths());
+        $this->assertGreaterThanOrEqual(2, count($page->getBackgroundPaths())); // background fill + border stroke
     }
 
     public function testDrawBoxSkipsPathsWhenNoBorderOrBackgroundSet()
@@ -419,27 +419,22 @@ class ParserTest extends TestCase
         $html->process();
 
         $page = $doc->getPage(1);
-        $this->assertTrue($page->hasText());
+        $this->assertTrue($page->hasTextStreams());
         $this->assertTrue($page->hasPaths());
 
-        $strings = array_map(fn($t) => $t['text']->getString(), $page->getText());
+        // Each cell, and the <p> after the table, is a text stream
+        $texts   = $this->cellTexts($page);
+        $strings = array_column($texts, 'string');
         $this->assertContains('Name', $strings);
         $this->assertContains('Widgets', $strings);
+        $this->assertContains('After the table', $strings);
 
-        // The <p> after the table renders via Page\Text\Stream
-        // (Page::addTextStream()) - a separate mechanism from the table
-        // cells' Page::addText() calls, so it never shows up in
-        // Page::getText(). "After the table" must not visually collide
-        // with the table - i.e. the parser's cursor was actually advanced
-        // by the table's height, closing the pre-existing bug where the
-        // old table code never touched $this->y at all.
-        $textStreams = $page->getTextStreams();
-        $this->assertCount(1, $textStreams);
-        $streamStrings = array_map(fn($s) => $s['string'], $textStreams[0]->getTextStreams());
-        $this->assertContains('After the table', $streamStrings);
-
-        $tableYPositions = array_map(fn($t) => $t['y'], $page->getText());
-        $this->assertLessThan(min($tableYPositions), $textStreams[0]->getStartY());
+        // "After the table" must not visually collide with the table - i.e. the
+        // parser's cursor was actually advanced by the table's height, closing the
+        // pre-existing bug where the old table code never touched $this->y at all.
+        $after           = $texts[array_search('After the table', $strings)];
+        $tableYPositions = array_column(array_filter($texts, fn($t) => $t['string'] !== 'After the table'), 'y');
+        $this->assertLessThan(min($tableYPositions), $after['y']);
     }
 
     public function testColspanAndRowspanRenderWithoutError()
@@ -457,7 +452,7 @@ class ParserTest extends TestCase
         $html->process();
 
         $page    = $doc->getPage(1);
-        $strings = array_map(fn($t) => $t['text']->getString(), $page->getText());
+        $strings = array_column($this->cellTexts($page), 'string');
         $this->assertContains('Header spans two', $strings);
         $this->assertContains('Tall', $strings);
         $this->assertContains('B1', $strings);
@@ -1028,7 +1023,7 @@ class ParserTest extends TestCase
         $parser->parseCss('.empty-box { border-width: 1px; border-color: #000000; }');
         $parser->process();
 
-        $this->assertTrue($doc->getPage(1)->hasPaths());
+        $this->assertTrue($doc->getPage(1)->hasBackgroundPaths());
     }
 
     public function testImageFloatsViaCssFloatPropertyNotJustTheAlignAttribute()
@@ -1076,7 +1071,7 @@ class ParserTest extends TestCase
         );
         $parser->process();
 
-        $this->assertTrue($doc->getPage(1)->hasPaths());
+        $this->assertTrue($doc->getPage(1)->hasBackgroundPaths());
         $this->assertTrue($doc->getPage(1)->hasTextStreams());
     }
 
@@ -1094,7 +1089,7 @@ class ParserTest extends TestCase
         );
         $parser->process();
 
-        $this->assertTrue($doc->getPage(1)->hasPaths());
+        $this->assertTrue($doc->getPage(1)->hasBackgroundPaths());
         $this->assertTrue($doc->getPage(1)->hasTextStreams());
     }
 
@@ -1217,7 +1212,7 @@ class ParserTest extends TestCase
         );
         $parser->process();
 
-        $this->assertCount(2, $doc->getPage(1)->getPaths());
+        $this->assertCount(2, $doc->getPage(1)->getBackgroundPaths());
     }
 
     public function testFontFamilyWithSpacesMatchesRegisteredFontOnlyAfterStrippingSpaces()
@@ -1281,7 +1276,7 @@ class ParserTest extends TestCase
         $parser->parseCss('.bg { background-color: #eeeeee; }');
         $parser->process();
 
-        $this->assertCount(1, $doc->getPage(1)->getPaths());
+        $this->assertCount(1, $doc->getPage(1)->getBackgroundPaths());
     }
 
     public function testManySiblingParagraphsOverflowOntoNewPagesBetweenNodes()
@@ -1807,6 +1802,1979 @@ class ParserTest extends TestCase
         foreach ($textOutput as $line) {
             $this->assertStringNotContainsString('Syntax Error', $line);
         }
+    }
+
+    public function testTextWrapsAtRightMargin()
+    {
+        $html   = Parser::parseString('<p>Short paragraph</p>');
+        $stream = $html->process()->getPage(1)->getTextStreams()[0];
+        $this->assertEquals(552, $stream->getEdgeX());
+    }
+
+    public function testPageBreakContinuationWrapsAtRightMargin()
+    {
+        $html = Parser::parseString('<p>' . str_repeat('Lorem ipsum dolor sit amet. ', 400) . '</p>');
+        $doc  = $html->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        foreach ($doc->getPage(2)->getTextStreams() as $stream) {
+            $this->assertEquals(552, $stream->getEdgeX());
+        }
+    }
+
+    public function testMarginAndPaddingLeftIndentText()
+    {
+        $html   = Parser::parseString('<p style="margin-left: 20px; padding-left: 10px;">Indented</p>');
+        $stream = $html->process()->getPage(1)->getTextStreams()[0];
+        $this->assertEquals(90, $stream->getStartX());
+        $this->assertEquals(552, $stream->getEdgeX());
+    }
+
+    public function testIndentedBackgroundBoxStartsAfterMargin()
+    {
+        $html  = Parser::parseString('<p style="margin-left: 20px; padding-left: 10px; background-color: #eeeeee;">Boxed</p>');
+        $path  = $html->process()->getPage(1)->getBackgroundPaths()[0];
+        // The fill color is the path's first stream - the rectangle is the last
+        $streams = $path->getStreams();
+        $rect    = end($streams);
+        $this->assertEquals(80, $rect['points'][0]['x']);
+        $this->assertStringContainsString(' 472 ', $rect['stream']); // 552 - 80
+    }
+
+    public function testIndentSurvivesPageBreak()
+    {
+        $html = Parser::parseString('<p style="padding-left: 30px;">' . str_repeat('Lorem ipsum dolor sit amet. ', 400) . '</p>');
+        $doc  = $html->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        foreach ($doc->getPage(2)->getTextStreams() as $stream) {
+            $this->assertEquals(90, $stream->getStartX());
+        }
+    }
+
+    public function testNestedBlocksRenderAsSeparateBlocks()
+    {
+        $streams = Parser::parseString('<div><p>First</p><p>Second</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertCount(2, $streams);
+        $this->assertLessThan($streams[0]->getStartY(), $streams[1]->getStartY());
+    }
+
+    public function testMixedContentSplitsIntoRunsInOrder()
+    {
+        $streams = Parser::parseString('<div>Lead <b>bold</b><p>Para</p>tail</div>')
+            ->process()->getPage(1)->getTextStreams();
+        $strings = array_map(fn($s) => array_column($s->getTextStreams(), 'string'), $streams);
+        $this->assertEquals([['Lead ', 'bold'], ['Para'], ['tail']], $strings);
+    }
+
+    public function testContainerPaddingIndentsChildren()
+    {
+        $streams = Parser::parseString('<div style="padding-left: 20px;"><div style="margin-left: 10px;"><p>A</p></div></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(90, $streams[0]->getStartX());
+    }
+
+    public function testIndentReturnsAfterContainer()
+    {
+        $streams = Parser::parseString('<div style="padding-left: 20px;"><p>In</p></div><p>Out</p>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(80, $streams[0]->getStartX());
+        $this->assertEquals(60, $streams[1]->getStartX());
+    }
+
+    public function testContainerLeadingTextIsNotDoubleIndented()
+    {
+        $streams = Parser::parseString('<div style="padding-left: 20px;">Lead<p>Para</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(80, $streams[0]->getStartX());
+        $this->assertEquals(80, $streams[1]->getStartX());
+    }
+
+    public function testChildrenInheritContainerTextStyles()
+    {
+        $stream = Parser::parseString('<div style="color: #ff0000;"><p>Red</p></div>')
+            ->process()->getPage(1)->getTextStreams()[0];
+        $this->assertEquals(255, $stream->getTextStreams()[0]['color']->getR());
+    }
+
+    public function testImageInsideContainerRenders()
+    {
+        $html = new Parser();
+        $html->parseHtml('<div style="padding-left: 20px;"><img src="logo-gray.jpg"></div>', __DIR__ . '/../../tmp/images');
+        $images = $html->process()->getPage(1)->getImages();
+        $this->assertCount(1, $images);
+        $this->assertEquals(80, $images[0]['x']);
+    }
+
+    public function testTableInsideIndentedContainerIsIndented()
+    {
+        $page = Parser::parseString('<div style="padding-left: 20px;"><table><tr><td>Cell</td></tr></table></div>')
+            ->process()->getPage(1);
+        $this->assertNotEmpty($this->cellTexts($page));
+        $this->assertGreaterThanOrEqual(80, min(array_column($this->cellTexts($page), 'x')));
+    }
+
+    public function testContainerMarginBottomSpacesFollowingBlock()
+    {
+        $with    = Parser::parseString('<div style="margin-bottom: 40px;"><p>A</p></div><p>B</p>')->process()->getPage(1)->getTextStreams();
+        $without = Parser::parseString('<div><p>A</p></div><p>B</p>')->process()->getPage(1)->getTextStreams();
+        // The div's 40 collapses with the inner <p>'s 24 - the larger wins
+        $this->assertEquals(40 - 24, $without[1]->getStartY() - $with[1]->getStartY());
+    }
+
+    public function testContainerMarginBottomAppliesAfterPageBreak()
+    {
+        $long    = str_repeat('Lorem ipsum dolor sit amet. ', 400);
+        $with    = Parser::parseString('<div style="margin-bottom: 40px;"><p>' . $long . '</p></div><p>B</p>')->process();
+        $without = Parser::parseString('<div><p>' . $long . '</p></div><p>B</p>')->process();
+        $last    = function ($doc) {
+            $streams = $doc->getPage($doc->getNumberOfPages())->getTextStreams();
+            return end($streams);
+        };
+        // The div's 40 collapses with the inner <p>'s 24 - the larger wins
+        $this->assertEquals(40 - 24, $last($without)->getStartY() - $last($with)->getStartY());
+    }
+
+    public function testOrderedListItemsAreSeparateNumberedBlocks()
+    {
+        $page    = Parser::parseString('<ol><li>Alpha</li><li>Beta</li><li>Gamma</li></ol>')->process()->getPage(1);
+        $streams = $page->getTextStreams();
+        $this->assertCount(3, $streams);
+        $markers = $page->getText();
+        $this->assertEquals(['1.', '2.', '3.'], array_map(fn($t) => $t['text']->getString(), $markers));
+        $arial = new Document\Font('Arial');
+        foreach ($streams as $i => $stream) {
+            $this->assertEquals(90, $stream->getStartX()); // 60 + 30
+            $this->assertEquals($stream->getStartY(), $markers[$i]['y']);
+            $this->assertEqualsWithDelta(85 - $arial->getStringWidth(($i + 1) . '.', 10), $markers[$i]['x'], 0.01);
+        }
+    }
+
+    public function testOrderedListStartAttribute()
+    {
+        $markers = Parser::parseString('<ol start="4"><li>A</li><li>B</li></ol>')->process()->getPage(1)->getText();
+        $this->assertEquals(['4.', '5.'], array_map(fn($t) => $t['text']->getString(), $markers));
+    }
+
+    public function testUnorderedListDrawsDiscMarkers()
+    {
+        $page  = Parser::parseString('<ul><li>A</li><li>B</li></ul>')->process()->getPage(1);
+        $paths = $page->getPaths();
+        $this->assertCount(2, $paths);
+        $this->assertEquals(Document\Page\Path::FILL, $paths[0]->getStyle());
+        // drawEllipse's first point is (centreX + r, centreY): (83 + 2, baseline + 3)
+        $streams = $paths[0]->getStreams();
+        $point   = end($streams)['points'][0];
+        $this->assertEquals(85, $point['x1']);
+        $this->assertEquals($page->getTextStreams()[0]->getStartY() + 3, $point['y1']);
+        $this->assertCount(0, $page->getText());
+    }
+
+    public function testNestedListsIndentAndChangeBullet()
+    {
+        $page = Parser::parseString('<ul><li>One<ul><li>Two<ul><li>Three</li></ul></li></ul></li></ul>')
+            ->process()->getPage(1);
+        $this->assertEquals([90, 120, 150], array_map(fn($s) => $s->getStartX(), $page->getTextStreams()));
+        $styles = array_map(fn($p) => $p->getStyle(), $page->getPaths());
+        $this->assertEquals([Document\Page\Path::FILL, Document\Page\Path::STROKE, Document\Page\Path::FILL], $styles);
+    }
+
+    public function testListStyleTypeNoneDrawsNoMarker()
+    {
+        $page = Parser::parseString('<ul style="list-style-type: none;"><li>A</li></ul>')->process()->getPage(1);
+        $this->assertCount(0, $page->getPaths());
+        $this->assertCount(0, $page->getText());
+    }
+
+    public function testListStyleTypeOnItemOverridesList()
+    {
+        $page = Parser::parseString('<ul style="list-style-type: decimal;"><li>A</li><li style="list-style-type: square;">B</li></ul>')
+            ->process()->getPage(1);
+        $this->assertEquals(['1.'], array_map(fn($t) => $t['text']->getString(), $page->getText()));
+        $this->assertCount(1, $page->getPaths());
+    }
+
+    public function testListItemWithParagraphPutsMarkerOnFirstLine()
+    {
+        $page = Parser::parseString('<ol><li><p>Step</p></li></ol>')->process()->getPage(1);
+        $this->assertEquals($page->getTextStreams()[0]->getStartY(), $page->getText()[0]['y']);
+    }
+
+    public function testMarkerUsesItemColor()
+    {
+        $marker = Parser::parseString('<ol style="color: #0000ff;"><li>A</li></ol>')->process()->getPage(1)->getText()[0];
+        $this->assertEquals(255, $marker['text']->getFillColor()->getB());
+    }
+
+    public function testEmptyListItemUsesNumberWithoutLeakingMarker()
+    {
+        $page    = Parser::parseString('<ol><li></li><li>B</li></ol>')->process()->getPage(1);
+        $markers = $page->getText();
+        $this->assertEquals(['2.'], array_map(fn($t) => $t['text']->getString(), $markers));
+        $this->assertEquals($page->getTextStreams()[0]->getStartY(), $markers[0]['y']);
+    }
+
+    public function testListItemInlineCodeStaysInline()
+    {
+        $streams = Parser::parseString('<ol><li>Run <code>make</code> now</li></ol>')->process()->getPage(1)->getTextStreams();
+        $this->assertCount(1, $streams);
+        $this->assertEquals(['Run ', 'make', ' now'], array_column($streams[0]->getTextStreams(), 'string'));
+    }
+
+    public function testListAcrossPageBreakKeepsIndentAndNumbering()
+    {
+        $doc  = Parser::parseString('<ol>' . str_repeat('<li>Item text</li>', 80) . '</ol>')->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        $last = $doc->getPage($doc->getNumberOfPages());
+        foreach ($last->getTextStreams() as $stream) {
+            $this->assertEquals(90, $stream->getStartX());
+        }
+        $this->assertContains('80.', array_map(fn($t) => $t['text']->getString(), $last->getText()));
+    }
+
+    public function testContainerMarginAfterPageBreakNeverPushesNextBlockOffPage()
+    {
+        $long = str_repeat('Lorem ipsum dolor sit amet. ', 292);
+        $doc  = Parser::parseString('<div style="margin-bottom: 120px;"><p>' . $long . '</p></div><ul><li>NEXT</li></ul>')->process();
+        $page = $doc->getPage($doc->getNumberOfPages());
+        $streams = $page->getTextStreams();
+        $next    = end($streams);
+        $this->assertEquals('NEXT', $next->getTextStreams()[0]['string']);
+        $this->assertGreaterThan(60, $next->getStartY());
+    }
+
+    public function testMarkerFollowsTableToItsPage()
+    {
+        // The filler leaves too little room for the table's first row, so
+        // the table moves to the next page - its marker must go with it
+        foreach ([36, 54, 72] as $n) {
+            $doc = Parser::parseString(str_repeat('<p>x</p>', $n) . '<ol><li><table><tr><td>CELL</td></tr><tr><td>CELL2</td></tr></table></li></ol>')->process();
+            $markerPage = null;
+            $cellPage   = null;
+            for ($i = 1; $i <= $doc->getNumberOfPages(); $i++) {
+                // The marker is page text; the cell is a text stream
+                foreach ($doc->getPage($i)->getText() as $text) {
+                    if ($text['text']->getString() == '1.') {
+                        $markerPage = $i;
+                        $this->assertGreaterThan(60, $text['y']);
+                    }
+                }
+                foreach ($this->cellTexts($doc->getPage($i)) as $text) {
+                    if (($text['string'] == 'CELL') && ($cellPage === null)) {
+                        $cellPage = $i;
+                    }
+                }
+            }
+            $this->assertNotNull($cellPage);
+            $this->assertEquals($cellPage, $markerPage, 'filler ' . $n);
+        }
+    }
+
+    public function testMarkerFollowsFormControlToItsPage()
+    {
+        foreach ([36, 54, 72] as $n) {
+            $doc = Parser::parseString(str_repeat('<p>x</p>', $n) . '<ol><li><form><input type="text" name="field' . $n . '"></form></li></ol>')->process();
+            $markerPage = null;
+            $fieldPage  = null;
+            for ($i = 1; $i <= $doc->getNumberOfPages(); $i++) {
+                $page = $doc->getPage($i);
+                foreach ($page->getText() as $text) {
+                    if ($text['text']->getString() == '1.') {
+                        $markerPage = $i;
+                    }
+                }
+                if (!empty($page->getFields()) && ($fieldPage === null)) {
+                    $fieldPage = $i;
+                }
+            }
+            $this->assertNotNull($fieldPage);
+            $this->assertEquals($fieldPage, $markerPage, 'filler ' . $n);
+        }
+    }
+
+    public function testListAfterParagraphSitsBelowParagraphMargin()
+    {
+        $streams = Parser::parseString('<h1>Title</h1><p>Para</p><ol><li>One</li></ol>')->process()->getPage(1)->getTextStreams();
+        // The paragraph's line (14), its margin-bottom (24), and the item's half leading and font size (1 + 10),
+        // less the paragraph's own (1.2 + 12)
+        $this->assertEqualsWithDelta(14 + 24 + (1 + 10) - (1.2 + 12), $streams[1]->getStartY() - $streams[2]->getStartY(), 0.01);
+    }
+
+    public function testFirstListHasNoSpaceAboveIt()
+    {
+        $streams = Parser::parseString('<ol><li>One</li></ol>')->process()->getPage(1)->getTextStreams();
+        $this->assertEqualsWithDelta(712 - 1 - 10, $streams[0]->getStartY(), 0.01);
+    }
+
+    public function testContainerMarginBottomIsBelowItNotAbove()
+    {
+        $with    = Parser::parseString('<p>A</p><div style="margin-bottom: 40px;"><p>B</p></div><p>C</p>')->process()->getPage(1)->getTextStreams();
+        $without = Parser::parseString('<p>A</p><div><p>B</p></div><p>C</p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(0, $without[1]->getStartY() - $with[1]->getStartY());
+        // The div's 40 collapses with the inner <p>'s 24 - the larger wins
+        $this->assertEquals(40 - 24, $without[2]->getStartY() - $with[2]->getStartY());
+    }
+
+    public function testNestedListSiblingStaysInOuterList()
+    {
+        $page = Parser::parseString('<ul><li>One<ul><li>Two</li></ul></li><li>Three</li></ul>')->process()->getPage(1);
+        $this->assertEquals([90, 120, 90], array_map(fn($s) => $s->getStartX(), $page->getTextStreams()));
+        $styles = array_map(fn($p) => $p->getStyle(), $page->getPaths());
+        $this->assertEquals([Document\Page\Path::FILL, Document\Page\Path::STROKE, Document\Page\Path::FILL], $styles);
+    }
+
+    public function testTextAfterInlineImageIsKept()
+    {
+        $html = new Parser();
+        $html->parseHtml('<p>Text before <img src="logo-gray.jpg" width="50"> after</p>', __DIR__ . '/../../tmp/images');
+        $page    = $html->process()->getPage(1);
+        $strings = array_map(fn($s) => $s->getTextStreams()[0]['string'], $page->getTextStreams());
+        $this->assertEquals(['Text before ', ' after'], $strings);
+        $this->assertCount(1, $page->getImages());
+    }
+
+    public function testNestedListHasNoMarginAboveOrBelow()
+    {
+        $flat   = Parser::parseString('<ul><li>A</li><li>B</li></ul>')->process()->getPage(1)->getTextStreams();
+        $nested = Parser::parseString('<ul><li>One<ul><li>Two</li></ul></li><li>Three</li></ul>')->process()->getPage(1)->getTextStreams();
+        $itemGap = $flat[0]->getStartY() - $flat[1]->getStartY();
+        $this->assertEquals($itemGap, $nested[0]->getStartY() - $nested[1]->getStartY());
+        $this->assertEquals($itemGap, $nested[1]->getStartY() - $nested[2]->getStartY());
+    }
+
+    public function testFirstLineSitsItsOwnFontSizeBelowTheTopMargin()
+    {
+        $stream = Parser::parseString('<div style="font-size: 24px;">Big</div>')->process()->getPage(1)->getTextStreams()[0];
+        $this->assertEqualsWithDelta(712 - 2.4 - 24, $stream->getStartY(), 0.01);   // half leading of a 28.8 line
+    }
+
+    public function testLargerTextAfterSmallerTextDoesNotOverlap()
+    {
+        $streams = Parser::parseString('<div style="font-size: 8px;">small</div><div style="font-size: 24px;">Big</div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEqualsWithDelta(712 - 0.8 - 8, $streams[0]->getStartY(), 0.01);
+        // The next block starts at the bottom of the small line (9.6, on the whole-point
+        // cursor 10), and its own first line sits its half leading and font size below that
+        $this->assertEqualsWithDelta(712 - 10 - 2.4 - 24, $streams[1]->getStartY(), 0.01);
+    }
+
+    public function testContinuationPageStartsItsOwnFontSizeBelowTheTopMargin()
+    {
+        $doc    = Parser::parseString('<p>' . str_repeat('Lorem ipsum dolor sit amet. ', 400) . '</p>')->process();
+        $stream = $doc->getPage(2)->getTextStreams()[0];
+        $this->assertEqualsWithDelta(712 - 1.2 - 12, $stream->getStartY(), 0.01); // <p> is 12px on a 14.4 line
+    }
+
+    public function testMarginBottomIsTheSameSpaceBelowEveryBlock()
+    {
+        $streams = Parser::parseString('<p>A</p><p>B</p><p>C</p>')->process()->getPage(1)->getTextStreams();
+        // A's line (14.4, on the whole-point cursor 14) plus margin-bottom (24)
+        $this->assertEquals(14 + 24, $streams[0]->getStartY() - $streams[1]->getStartY());
+        $this->assertEquals(14 + 24, $streams[1]->getStartY() - $streams[2]->getStartY());
+    }
+
+    public function testFirstBlockInListItemKeepsItsMarginBelow()
+    {
+        $streams = Parser::parseString('<ol><li><p>Step</p><ul><li>Note</li></ul></li></ol>')->process()->getPage(1)->getTextStreams();
+        // The <p>'s line (14) and margin-bottom (24), and the note's half leading and font size (1 + 10),
+        // less the <p>'s own (1.2 + 12)
+        $this->assertEqualsWithDelta(14 + 24 + (1 + 10) - (1.2 + 12), $streams[0]->getStartY() - $streams[1]->getStartY(), 0.01);
+    }
+
+    public function testMarginBelowAppliesAfterPageBrokenParagraph()
+    {
+        $long    = str_repeat('Lorem ipsum dolor sit amet. ', 300);
+        $default = Parser::parseString('<p>' . $long . '</p><p>NEXT</p>')->process();
+        $wider   = Parser::parseString('<p style="margin-bottom: 60px;">' . $long . '</p><p>NEXT</p>')->process();
+        $last    = function ($doc) {
+            $streams = $doc->getPage($doc->getNumberOfPages())->getTextStreams();
+            return end($streams);
+        };
+        $this->assertEquals('NEXT', $last($default)->getTextStreams()[0]['string']);
+        $this->assertEquals(36, $last($default)->getStartY() - $last($wider)->getStartY());
+    }
+
+    public function testMarginsCollapseToTheLarger()
+    {
+        $a = Parser::parseString('<p style="margin-bottom: 10px;">A</p><p style="margin-top: 30px;">B</p>')->process()->getPage(1)->getTextStreams();
+        $b = Parser::parseString('<p style="margin-bottom: 30px;">A</p><p style="margin-top: 10px;">B</p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(30 + 14, $a[0]->getStartY() - $a[1]->getStartY());
+        $this->assertEquals(30 + 14, $b[0]->getStartY() - $b[1]->getStartY());
+    }
+
+    public function testMarginTopDroppedAtTopOfPage()
+    {
+        $stream = Parser::parseString('<p style="margin-top: 40px;">A</p>')->process()->getPage(1)->getTextStreams()[0];
+        $this->assertEqualsWithDelta(712 - 1.2 - 12, $stream->getStartY(), 0.01);
+    }
+
+    public function testMarginTopCollapsesThroughContainer()
+    {
+        // max(p margin-bottom 24, div margin-top 10, inner p margin-top 30) = 30
+        $s = Parser::parseString('<p>A</p><div style="margin-top: 10px;"><p style="margin-top: 30px;">B</p></div>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(30 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+    }
+
+    public function testContainerMarginBottomCollapsesWithLastChild()
+    {
+        // max(inner p margin-bottom 24, div margin-bottom 10) = 24
+        $s = Parser::parseString('<div style="margin-bottom: 10px;"><p>A</p></div><p>B</p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(24 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+    }
+
+    public function testMarginTopAfterPageBrokenParagraph()
+    {
+        $long    = str_repeat('Lorem ipsum dolor sit amet. ', 300);
+        $default = Parser::parseString('<p>' . $long . '</p><p>NEXT</p>')->process();
+        $wider   = Parser::parseString('<p>' . $long . '</p><p style="margin-top: 60px;">NEXT</p>')->process();
+        $last    = function ($doc) {
+            $streams = $doc->getPage($doc->getNumberOfPages())->getTextStreams();
+            return end($streams);
+        };
+        $this->assertEquals(60 - 24, $last($default)->getStartY() - $last($wider)->getStartY());
+    }
+
+    public function testMarginReachingBottomMarginStartsNewPage()
+    {
+        $long    = str_repeat('Lorem ipsum dolor sit amet. ', 292);
+        $doc     = Parser::parseString('<p>' . $long . '</p><p style="margin-top: 200px;">NEXT</p>')->process();
+        $page    = $doc->getPage($doc->getNumberOfPages());
+        $streams = $page->getTextStreams();
+        $next    = end($streams);
+        $this->assertEquals('NEXT', $next->getTextStreams()[0]['string']);
+        $this->assertGreaterThan(60, $next->getStartY());
+    }
+
+    public function testTableAfterParagraphGetsCollapsedMargin()
+    {
+        $with    = Parser::parseString('<p>A</p><table style="margin-top: 50px;"><tr><td>Cell</td></tr></table>')->process()->getPage(1);
+        $without = Parser::parseString('<p>A</p><table><tr><td>Cell</td></tr></table>')->process()->getPage(1);
+        $y = fn($page) => $this->cellTexts($page)[array_search('Cell', array_column($this->cellTexts($page), 'string'))]['y'];
+        $this->assertEquals(50 - 24, $y($without) - $y($with));
+    }
+
+    public function testMarkerFollowsFirstBlockMarginTop()
+    {
+        $page = Parser::parseString('<p>A</p><ol><li><p style="margin-top: 40px;">Step</p></li></ol>')->process()->getPage(1);
+        $this->assertEquals($page->getTextStreams()[1]->getStartY(), $page->getText()[0]['y']);
+    }
+
+    public function testListItemParagraphsHaveEqualSpaceAboveAndBelow()
+    {
+        $s = Parser::parseString('<ol><li><p>Step 1</p><ul><li>Note</li></ul></li><li><p>Step 2</p></li></ol>')
+            ->process()->getPage(1)->getTextStreams();
+        // Step 1 -> Note: its line (14) and margin (24), then each baseline's half leading and font size
+        $this->assertEqualsWithDelta(14 + 24 + (1 + 10) - (1.2 + 12), $s[0]->getStartY() - $s[1]->getStartY(), 0.01);
+        $this->assertEqualsWithDelta(12 + 24 + (1.2 + 12) - (1 + 10), $s[1]->getStartY() - $s[2]->getStartY(), 0.01); // Note -> Step 2
+    }
+
+    public function testHeadingThenParagraphUsesTheLargerMargin()
+    {
+        $s = Parser::parseString('<h2>Title</h2><p>Text</p>')->process()->getPage(1)->getTextStreams();
+        // max(18, 24), after the 28px heading's 33.6 line (34 on the whole-point cursor)
+        $this->assertEqualsWithDelta(34 + 24 + (1.2 + 12) - (2.8 + 28), $s[0]->getStartY() - $s[1]->getStartY(), 0.01);
+    }
+
+    public function testExplicitZeroMarginOverridesDefault()
+    {
+        $s = Parser::parseString('<p>A</p><p style="margin: 0;">B</p><p style="margin-top: 0;">C</p>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(24 + 14, $s[0]->getStartY() - $s[1]->getStartY()); // A's bottom 24 vs B's top 0
+        $this->assertEquals(0 + 14,  $s[1]->getStartY() - $s[2]->getStartY()); // B's bottom 0 vs C's top 0
+    }
+
+    public function testParagraphGapIsUnchangedByDefaultMarginTop()
+    {
+        $s = Parser::parseString('<p>A</p><p>B</p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(24 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+    }
+
+    public function testParagraphWhosePageBreakFallsInItsLastRunCompiles()
+    {
+        $doc = Parser::parseString('<p>Lead <b>bold</b> ' . str_repeat('tail words here ', 700) . '</p>')->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        $compiler = new \Pop\Pdf\Build\Compiler();
+        $compiler->finalize($doc);
+        $this->assertStringStartsWith('%PDF', $compiler->getOutput());
+    }
+
+    public function testStylesheetMarginShorthandOverridesDefaults()
+    {
+        $s = Parser::parseString('<style>p { margin: 0; }</style><p>A</p><p>B</p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(14, $s[0]->getStartY() - $s[1]->getStartY());
+    }
+
+    public function testHeadingThatWouldSitInBottomMarginMovesToNextPage()
+    {
+        $doc  = Parser::parseString(str_repeat('<p>para</p>', 17) . '<h1>Heading</h1>')->process();
+        $last = $doc->getPage($doc->getNumberOfPages())->getTextStreams();
+        $h1   = end($last);
+        $this->assertEquals('Heading', $h1->getTextStreams()[0]['string']);
+        $this->assertEqualsWithDelta(712 - 3.2 - 32, $h1->getStartY(), 0.01);   // half leading of a 38.4 line
+    }
+
+    public function testNoFirstLineSitsInBottomMargin()
+    {
+        foreach ([20, 21, 22, 23] as $n) {
+            $doc = Parser::parseString(str_repeat('<p>x</p>', $n) . '<h2>Next</h2>')->process();
+            for ($i = 1; $i <= $doc->getNumberOfPages(); $i++) {
+                foreach ($doc->getPage($i)->getTextStreams() as $stream) {
+                    $this->assertGreaterThan(60, $stream->getStartY(), 'n=' . $n);
+                }
+            }
+        }
+    }
+
+    public function testTextBesideFloatStartsLevelWithIt()
+    {
+        $images  = __DIR__ . '/../../tmp/images';
+        $default = new Parser();
+        $default->parseHtml('<img src="logo-gray.jpg" width="60" align="left"><p>Beside the image</p>', $images);
+        $noMargin = new Parser();
+        $noMargin->parseHtml('<img src="logo-gray.jpg" width="60" align="left"><p style="margin-top: 0;">Beside the image</p>', $images);
+        $this->assertEquals(
+            $noMargin->process()->getPage(1)->getTextStreams()[0]->getStartY(),
+            $default->process()->getPage(1)->getTextStreams()[0]->getStartY()
+        );
+    }
+
+    public function testMarginsApplyBelowFloat()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" width="60" align="left"><p>A</p><p>B</p><p>C</p>', __DIR__ . '/../../tmp/images');
+        $s = $html->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(24 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+        $this->assertEquals(24 + 14, $s[1]->getStartY() - $s[2]->getStartY());
+    }
+
+    public function testFloatOnEarlierPageDoesNotDropMargins()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" width="60" align="left">' . str_repeat('<p>x</p>', 60), __DIR__ . '/../../tmp/images');
+        $doc = $html->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        $s = $doc->getPage(2)->getTextStreams();
+        $this->assertEquals(24 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+        $this->assertEquals(24 + 14, $s[1]->getStartY() - $s[2]->getStartY());
+    }
+
+    public function testTextBelowFloatReturnsToFullWidth()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" width="60" align="left"><p>' . str_repeat('Text beside the floated logo. ', 12) . '</p><p>Next paragraph.</p>', __DIR__ . '/../../tmp/images');
+        $s = $html->process()->getPage(1)->getTextStreams();
+        $next = end($s);
+        $this->assertEquals('Next paragraph.', $next->getTextStreams()[0]['string']);
+        $this->assertEquals(60, $next->getStartX());
+    }
+
+    public function testBlocksStillBesideTallFloatStayWrapped()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" width="240" align="left"><p>A</p><p>B</p>', __DIR__ . '/../../tmp/images');
+        $s = $html->process()->getPage(1)->getTextStreams();
+        $this->assertGreaterThan(60, $s[0]->getStartX());
+        $this->assertEquals($s[0]->getStartX(), $s[1]->getStartX());
+    }
+
+    public function testFloatDoesNotWrapTextOnLaterPages()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" width="240" align="left">' . str_repeat('<p>x</p>', 60), __DIR__ . '/../../tmp/images');
+        $doc = $html->process();
+        foreach ($doc->getPage(2)->getTextStreams() as $stream) {
+            $this->assertEquals(60, $stream->getStartX());
+        }
+    }
+
+    public function testHeightOnlyLeftFloatWrapsTextBesideIt()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" height="100" align="left"><p>Beside</p>', __DIR__ . '/../../tmp/images');
+        $stream = $html->process()->getPage(1)->getTextStreams()[0];
+        // logo-gray.jpg is 240 x 100 at a height of 100: text starts at its right edge
+        $this->assertEquals(60 + 240, $stream->getStartX());
+    }
+
+    public function testHeightOnlyRightFloatSitsAtRightMargin()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" height="100" align="right"><p>Beside</p>', __DIR__ . '/../../tmp/images');
+        $page  = $html->process()->getPage(1);
+        $this->assertEquals(552 - 240, $page->getImages()[0]['x']);
+        $this->assertEquals(552 - 240 - 40, $page->getTextStreams()[0]->getEdgeX());
+    }
+
+    public function testUnsizedLeftFloatWrapsTextBesideIt()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-gray.jpg" align="left"><p>Beside</p>', __DIR__ . '/../../tmp/images');
+        $page   = $html->process()->getPage(1);
+        $image  = $page->getImages()[0]['image'];
+        $this->assertEquals(60 + $image->getWidth(), $page->getTextStreams()[0]->getStartX());
+    }
+
+    public function testFirstFullWidthLineClearsFloatBottom()
+    {
+        foreach (['right', 'left'] as $align) {
+            $html = new Parser();
+            $html->parseHtml('<img src="logo-gray.jpg" height="60" align="' . $align . '"><p>' . str_repeat('Text beside the float. ', 30) . '</p>', __DIR__ . '/../../tmp/images');
+            $page        = $html->process()->getPage(1);
+            $imageBottom = $page->getImages()[0]['y'];
+            $streams     = $page->getTextStreams();
+            $this->assertGreaterThan(1, count($streams), $align);
+            // The full-width continuation's first line, with its 12pt text above
+            // the baseline, must sit below the image
+            $this->assertLessThanOrEqual($imageBottom, $streams[1]->getStartY() + 12, $align);
+        }
+    }
+
+    public function testDescendantSelectorApplies()
+    {
+        $s = Parser::parseString('<style>.note p { color: #ff0000; }</style><div class="note"><p>In</p></div><p>Out</p>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getR());
+        $this->assertEquals(0,   $s[1]->getTextStreams()[0]['color']->getR());
+    }
+
+    public function testOneOfSeveralClassesMatches()
+    {
+        $s = Parser::parseString('<style>.tip { color: #0000ff; }</style><p class="callout tip">Tip</p>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getB());
+    }
+
+    public function testDescendantSelectorReachesInlineElements()
+    {
+        $s = Parser::parseString('<style>.note code { color: #ff0000; }</style><div class="note"><p>Run <code>x</code></p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[1]['color']->getR());
+    }
+
+    public function testMoreSpecificSelectorWins()
+    {
+        $s = Parser::parseString('<style>.note p { color: #ff0000; } p { color: #00ff00; }</style><div class="note"><p>In</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getR());
+    }
+
+    public function testInlineStyleBeatsDescendantSelector()
+    {
+        $s = Parser::parseString('<style>.note p { color: #ff0000; }</style><div class="note"><p style="color: #0000ff;">In</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getB());
+    }
+
+    public function testSimpleSelectorsStillApply()
+    {
+        $s = Parser::parseString('<style>p { color: #ff0000; } #x { color: #00ff00; } .y { color: #0000ff; }</style><p>A</p><p id="x">B</p><p class="y">C</p>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getR());
+        $this->assertEquals(255, $s[1]->getTextStreams()[0]['color']->getG());
+        $this->assertEquals(255, $s[2]->getTextStreams()[0]['color']->getB());
+    }
+
+    public function testTableCellDescendantSelectorApplies()
+    {
+        $page = Parser::parseString('<style>tr td { color: #ff0000; }</style><table><tr><td>Cell</td></tr></table>')->process()->getPage(1);
+        $cell = $this->cellTexts($page)[0];
+        $this->assertEquals('Cell', $cell['string']);
+        $this->assertEquals(255, $cell['color']->getR());
+    }
+
+    public function testMultiLineSourceParagraphWrites()
+    {
+        $doc = Parser::parseString("<p>\n    First line of the source\n    second   line\n</p>")->process();
+        $this->assertEquals([' First line of the source second line '], array_column($doc->getPage(1)->getTextStreams()[0]->getTextStreams(), 'string'));
+        $compiler = new \Pop\Pdf\Build\Compiler();
+        $compiler->finalize($doc);
+        $this->assertStringStartsWith('%PDF', $compiler->getOutput());
+    }
+
+    public function testPreKeepsLinesAndIndentation()
+    {
+        $runs = Parser::parseString("<pre><code>if (x) {\n    y();\n}</code></pre>")->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals(['if (x) {', '    y();', '}'], array_column($runs, 'string'));
+        $this->assertEquals([false, true, true], array_column($runs, 'newLine'));
+        $this->assertEquals('Courier', $runs[0]['font']);
+    }
+
+    public function testPreExpandsTabsToFourColumns()
+    {
+        $runs = Parser::parseString("<pre>a\n\tb\nab\tc</pre>")->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals(['a', '    b', 'ab  c'], array_column($runs, 'string'));
+    }
+
+    public function testPreKeepsFirstLineIndentation()
+    {
+        $runs = Parser::parseString("<pre>\n    first\nsecond</pre>")->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals(['    first', 'second'], array_column($runs, 'string'));
+    }
+
+    public function testPreInsideListItemKeepsLines()
+    {
+        $streams = Parser::parseString("<ol><li><pre>a\nb</pre></li></ol>")->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(['a', 'b'], array_column($streams[0]->getTextStreams(), 'string'));
+    }
+
+    public function testLongPreLineWrapsInsideTheBox()
+    {
+        $doc = Parser::parseString('<pre>' . str_repeat('x', 200) . '</pre>')->process();
+        $stream = $doc->getPage(1)->getTextStreams()[0];
+        $this->assertEquals(552, $stream->getEdgeX());
+        $this->assertGreaterThan(13, $stream->measureHeight($doc->getFonts())); // more than one line
+    }
+
+    public function testGenericFamilyInFontList()
+    {
+        $runs = Parser::parseString('<p style="font-family: Menlo, monospace;">Mono</p>')->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals('Courier', $runs[0]['font']);
+    }
+
+    public function testCalloutBoxEnclosesAllItsParagraphs()
+    {
+        $page  = Parser::parseString('<p>Before</p><div style="background-color: #eeeeee; padding-top: 10px; padding-bottom: 10px;"><p>One</p><p>Two</p></div>')
+            ->process()->getPage(1);
+        $streams = $page->getTextStreams();
+        $paths   = $page->getBackgroundPaths();
+        $this->assertCount(1, $paths);
+        [$bottom, $top] = $this->rectSpan($paths[0]);
+        // Top: above "One"'s text by its padding; bottom: below "Two"'s baseline by its padding
+        $this->assertGreaterThanOrEqual($streams[1]->getStartY() + 12 + 10, $top);
+        $this->assertLessThanOrEqual($streams[2]->getStartY() - 10, $bottom);
+        $this->assertLessThan($streams[0]->getStartY(), $top); // "Before" is outside the box
+    }
+
+    public function testPaddingRightNarrowsTextInsideBox()
+    {
+        $s = Parser::parseString('<div style="border-width: 1px; padding-left: 10px; padding-right: 10px;"><p>Text</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(70, $s[0]->getStartX());
+        $this->assertEquals(542, $s[0]->getEdgeX());
+    }
+
+    public function testMarginsDoNotCollapseThroughBorderedBox()
+    {
+        // The inner <p>'s 24 margin-top stays inside the border, below its 5px padding
+        $s = Parser::parseString('<p style="margin-bottom: 0;">A</p><div style="border-width: 1px; padding-top: 5px;"><p>B</p></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(5 + 24 + 14, $s[0]->getStartY() - $s[1]->getStartY());
+    }
+
+    public function testBoxSplitsAcrossPages()
+    {
+        $doc = Parser::parseString('<div style="background-color: #eeeeee;">' . str_repeat('<p>Line</p>', 40) . '</div>')->process();
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        for ($i = 1; $i <= $doc->getNumberOfPages(); $i++) {
+            $paths = $doc->getPage($i)->getBackgroundPaths();
+            $this->assertCount(1, $paths, 'page ' . $i);
+            [$bottom, $top] = $this->rectSpan($paths[0]);
+            $this->assertGreaterThanOrEqual(60, $bottom, 'page ' . $i);
+            $this->assertLessThanOrEqual(712, $top, 'page ' . $i);
+        }
+    }
+
+    public function testTextBlockBoxFitsInlineFormattedText()
+    {
+        $doc    = Parser::parseString('<p style="background-color: #eeeeee;">' . str_repeat('Word <b>bold</b> ', 60) . '</p>')->process();
+        $page   = $doc->getPage(1);
+        $stream = $page->getTextStreams()[0];
+        [$bottom, $top] = $this->rectSpan($page->getBackgroundPaths()[0]);
+        // The box covers every line: from the first line's text top to the last line's baseline
+        $this->assertGreaterThanOrEqual($stream->getStartY() + 12, $top);
+        $this->assertLessThanOrEqual($stream->getStartY() + 12 - $stream->measureHeight($doc->getFonts()), $bottom);
+    }
+
+    /**
+     * Get the [bottom, top] of a path's rectangle - its last stream, after any colour
+     */
+    private function rectSpan(\Pop\Pdf\Document\Page\Path $path): array
+    {
+        $streams = $path->getStreams();
+        $rect    = end($streams);
+        preg_match('/\] (\S+) (\S+) re/', $rect['stream'], $matches);
+        return [(float)$rect['points'][0]['y'], (float)$rect['points'][0]['y'] + (float)$matches[2]];
+    }
+
+    public function testBlockquoteIsIndentedBothSides()
+    {
+        $s = Parser::parseString('<blockquote><p>Quote</p></blockquote>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(90, $s[0]->getStartX());
+        $this->assertEquals(522, $s[0]->getEdgeX());
+    }
+
+    public function testChildSelectorAppliesOnlyToDirectChildren()
+    {
+        $s = Parser::parseString('<style>.note > p { color: #ff0000; }</style><div class="note"><p>Child</p><div><p>Grandchild</p></div></div>')
+            ->process()->getPage(1)->getTextStreams();
+        $this->assertEquals(255, $s[0]->getTextStreams()[0]['color']->getR());
+        $this->assertEquals(0,   $s[1]->getTextStreams()[0]['color']->getR());
+    }
+
+    public function testEarlierFontInListBeatsLaterGenericFamily()
+    {
+        $runs = Parser::parseString('<p style="font-family: Times New Roman, monospace;">Serif</p>')->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals('TimesNewRoman', $runs[0]['font']);
+    }
+
+    public function testPreTableCellKeepsLines()
+    {
+        $page  = Parser::parseString("<table><tr><td style=\"white-space: pre;\">line one\n    line two</td><td>a\n   b</td></tr></table>")->process()->getPage(1);
+        $cells = $page->getTextStreams();
+        $this->assertEquals(['line one', '    line two'], array_column($cells[0]->getTextStreams(), 'string'));
+        $this->assertEquals([false, true], array_column($cells[0]->getTextStreams(), 'newLine'));
+        $this->assertEquals(['a b'], array_column($cells[1]->getTextStreams(), 'string'));
+    }
+
+    public function testMultiLineSourceTextInFormWrites()
+    {
+        $doc   = Parser::parseString("<form><label>\n    Your\n    name\n</label><input type=\"text\" name=\"n\"></form>")->process();
+        $texts = array_map(fn($t) => $t['text']->getString(), $doc->getPage(1)->getText());
+        $this->assertEquals(['Your name'], $texts);
+        $compiler = new \Pop\Pdf\Build\Compiler();
+        $compiler->finalize($doc);
+        $this->assertStringStartsWith('%PDF', $compiler->getOutput());
+    }
+
+    public function testBoxPaintsUnderNestedBoxes()
+    {
+        $page = Parser::parseString('<div style="background-color: #dddddd;"><p>Outer</p><div style="background-color: #00ff00;"><p>Inner</p></div></div>')
+            ->process()->getPage(1);
+        $this->assertFalse($page->hasPaths());
+        $fills = array_map(fn($p) => trim($p->getStreams()[0]['stream']), $page->getBackgroundPaths());
+        // The outer (grey) box is under the inner (green) one
+        $this->assertCount(2, $fills);
+        $this->assertStringStartsWith('0.87 0.87 0.87', $fills[0]);
+        $this->assertStringStartsWith('0 1 0', $fills[1]);
+    }
+
+    public function testBoxPaintsUnderCellsBulletsAndImages()
+    {
+        $html = new Parser();
+        $html->parseHtml('<div style="background-color: #dddddd;"><ul><li>Item</li></ul><table><tr><td style="background-color: #ff0000;">Cell</td></tr></table><img src="logo-rgb.jpg" width="100"></div>', __DIR__ . '/../../tmp/images');
+        $page = $html->process()->getPage(1);
+        $this->assertCount(1, $page->getBackgroundPaths());
+        // The cell's box and the bullet stay in the page's paths, painted over the background
+        $this->assertGreaterThanOrEqual(2, count($page->getPaths()));
+        $this->assertCount(1, $page->getImages());
+    }
+
+    public function testPreKeepsLinesAcrossInlineTags()
+    {
+        $runs = Parser::parseString("<pre><code><span>if</span> (x) {\n    <span>y</span>();\n}</code></pre>")->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $lines = [];
+        foreach ($runs as $run) {
+            if ($run['newLine'] || empty($lines)) {
+                $lines[] = '';
+            }
+            $lines[count($lines) - 1] .= $run['string'];
+        }
+        $this->assertEquals(['if (x) {', '    y();', '}'], $lines);
+    }
+
+    public function testPreRunsAreAddedPreformatted()
+    {
+        $runs = Parser::parseString('<pre>foo<b>bar</b></pre><p>a <b>b</b></p>')->process()->getPage(1)->getTextStreams();
+        $this->assertEquals([true, true], array_column($runs[0]->getTextStreams(), 'preformatted'));
+        $this->assertEquals([false, false], array_column($runs[1]->getTextStreams(), 'preformatted'));
+    }
+
+    public function testHeadingBookmarksAreOffByDefault()
+    {
+        $doc = Parser::parseString('<h1>Title</h1><p>Text</p>')->process();
+        $this->assertFalse($doc->hasBookmarks());
+    }
+
+    public function testHeadingBookmarksNestByLevel()
+    {
+        $html = new Parser();
+        $html->setBookmarkHeadings(2)->parseHtml('<h2>Before</h2><h1>One</h1><h2>One A</h2><h3>Deep</h3><h2>One B</h2><h1>Two</h1>');
+        $marks = $html->process()->getBookmarks();
+        $this->assertEquals(['Before', 'One', 'Two'], array_map(fn($b) => $b->getTitle(), $marks));
+        $this->assertEquals(['One A', 'One B'], array_map(fn($b) => $b->getTitle(), $marks[1]->getChildren()));
+        $this->assertFalse($marks[1]->getChildren()[0]->hasChildren()); // h3 is past the level setting
+    }
+
+    public function testHeadingBookmarkWithSkippedLevel()
+    {
+        $html = new Parser();
+        $html->setBookmarkHeadings(3)->parseHtml('<h1>Top</h1><h3>Skipped to three</h3>');
+        $marks = $html->process()->getBookmarks();
+        $this->assertCount(1, $marks);
+        $this->assertEquals('Skipped to three', $marks[0]->getChildren()[0]->getTitle());
+    }
+
+    public function testHeadingBookmarkTitleAndTarget()
+    {
+        $html = new Parser();
+        $html->setBookmarkHeadings(1)->parseHtml("<h1>\n  Install <code>pop</code>\n</h1>");
+        $mark = $html->process()->getBookmarks()[0];
+        $this->assertEquals('Install pop', $mark->getTitle());
+        $this->assertEquals(1, $mark->getPage());
+        $this->assertEquals(712, $mark->getY()); // the top of the text area; a page-top margin is dropped
+    }
+
+    public function testHeadingBookmarkFollowsHeadingToNextPage()
+    {
+        $html = new Parser();
+        $html->setBookmarkHeadings(1)->parseHtml(str_repeat('<p>para</p>', 17) . '<h1>Late</h1>');
+        $doc  = $html->process();
+        $mark = $doc->getBookmarks()[0];
+        $this->assertEquals(2, $mark->getPage());
+        $this->assertEquals(712, $mark->getY());
+    }
+
+    public function testEmptyHeadingGetsNoBookmark()
+    {
+        $html = new Parser();
+        $html->setBookmarkHeadings(6)->parseHtml('<h2> </h2><h2>Real</h2>');
+        $this->assertEquals(['Real'], array_map(fn($b) => $b->getTitle(), $html->process()->getBookmarks()));
+    }
+
+    public function testBadBookmarkHeadingLevelThrows()
+    {
+        $this->expectException(\Pop\Pdf\Build\Html\Exception::class);
+        (new Parser())->setBookmarkHeadings(7);
+    }
+
+    public function testGetBookmarkHeadings()
+    {
+        $html = new Parser();
+        $this->assertEquals(0, $html->getBookmarkHeadings());
+        $this->assertEquals(3, $html->setBookmarkHeadings(3)->getBookmarkHeadings());
+    }
+
+    public function testExternalLinkIsClickable()
+    {
+        $page = Parser::parseString('<p>Read the <a href="https://www.popphp.org/">guide</a> now.</p>')->process()->getPage(1);
+        $annotations = $page->getAnnotations();
+        $this->assertCount(1, $annotations);
+        $url = $annotations[0]['annotation'];
+        $this->assertInstanceOf(\Pop\Pdf\Document\Page\Annotation\Url::class, $url);
+        $this->assertEquals('https://www.popphp.org/', $url->getUrl());
+        $this->assertEquals(0, $url->getBorderWidth());
+        $lead = (new \Pop\Pdf\Document\Font('Arial'))->getStringWidth('Read the ', 12);
+        $this->assertEqualsWithDelta(60 + $lead, $annotations[0]['x'], 0.01);
+    }
+
+    public function testMailtoLinkIsExternal()
+    {
+        $page = Parser::parseString('<p><a href="mailto:team@example.com">Email</a></p>')->process()->getPage(1);
+        $this->assertEquals('mailto:team@example.com', $page->getAnnotations()[0]['annotation']->getUrl());
+    }
+
+    public function testWrappedLinkGetsABoxPerLine()
+    {
+        $page = Parser::parseString('<p>' . str_repeat('Lead text. ', 9) . '<a href="https://example.com/">' . str_repeat('link words ', 10) . '</a></p>')
+            ->process()->getPage(1);
+        $this->assertGreaterThan(1, count($page->getAnnotations()));
+    }
+
+    public function testLinkAcrossPageBreakGetsBoxOnEachPage()
+    {
+        $doc = Parser::parseString(str_repeat('<p>Filler</p>', 16) . '<p><a href="https://example.com/">' . str_repeat('link words ', 60) . '</a></p>')->process();
+        $this->assertNotEmpty($doc->getPage(1)->getAnnotations());
+        $this->assertNotEmpty($doc->getPage(2)->getAnnotations());
+    }
+
+    public function testLinkWithFormattingInsideIsOneLink()
+    {
+        $page = Parser::parseString('<p><a href="https://example.com/">plain <b>bold</b></a></p>')->process()->getPage(1);
+        $this->assertCount(1, $page->getAnnotations());   // one line, one box spanning both runs
+    }
+
+    public function testEmptyHrefIsNotALink()
+    {
+        $page = Parser::parseString('<p><a href="">x</a> <a href="#">y</a> <a>z</a></p>')->process()->getPage(1);
+        $this->assertEmpty($page->getAnnotations());
+    }
+
+    public function testIdLinkJumpsToElement()
+    {
+        $doc  = Parser::parseString('<p><a href="#later">Jump</a></p>' . str_repeat('<p>Filler</p>', 20) . '<h2 id="later">Later</h2>')->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertInstanceOf(\Pop\Pdf\Document\Page\Annotation\Link::class, $link);
+        $this->assertEquals(2, $link->getPageTarget());
+        $this->assertEquals(0, $link->getBorderWidth());
+    }
+
+    public function testForwardIdLinkResolves()
+    {
+        $doc  = Parser::parseString('<p><a href="#end">To the end</a></p><p id="end">End</p>')->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(1, $link->getPageTarget());
+        $this->assertEquals(712 - 14 - 24, $link->getYTarget());   // below the first paragraph's line and its margin
+    }
+
+    public function testIdOnContainerTargetsFirstContent()
+    {
+        $doc    = Parser::parseString('<p><a href="#box">Box</a></p><div id="box"><p>Inside</p></div>')->process();
+        $link   = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $inside = $doc->getPage(1)->getTextStreams()[1];
+        $this->assertEqualsWithDelta($inside->getStartY() + 1.2 + 12, $link->getYTarget(), 0.01);
+    }
+
+    public function testIdOnInlineElementTargetsItsBlock()
+    {
+        $doc    = Parser::parseString('<p><a href="#word">Go</a></p><p>Some <span id="word">word</span></p>')->process();
+        $link   = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $block  = $doc->getPage(1)->getTextStreams()[1];
+        $this->assertEqualsWithDelta($block->getStartY() + 1.2 + 12, $link->getYTarget(), 0.01);
+    }
+
+    public function testNamedAnchorIsATarget()
+    {
+        $doc = Parser::parseString('<p><a href="#n">Go</a></p><p><a name="n"></a>Here</p>')->process();
+        $this->assertCount(1, $doc->getPage(1)->getAnnotations());
+    }
+
+    public function testMissingTargetLeavesPlainText()
+    {
+        $doc = Parser::parseString('<p><a href="#nowhere">Broken</a> <a href="other.html">Other</a></p>')->process();
+        $this->assertEmpty($doc->getPage(1)->getAnnotations());
+        $this->assertEquals('Broken', $doc->getPage(1)->getTextStreams()[0]->getTextStreams()[0]['string']);
+    }
+
+    public function testLinkToLaterParsedFileResolves()
+    {
+        $dir  = __DIR__ . '/../../tmp/html/links';
+        $html = new Parser();
+        $html->parseHtmlFile($dir . '/one.html');
+        $html->process();
+        $html->parseHtmlFile($dir . '/two.html');
+        $doc   = $html->process();
+        $links = array_map(fn($a) => $a['annotation'], $doc->getPage(1)->getAnnotations());
+        $this->assertCount(2, $links);
+        $this->assertGreaterThan(1, $links[0]->getPageTarget());   // the h2, a page or more into two.html
+        // two.html's start: it continues on page 1, below one.html's paragraph and its margin
+        $this->assertEquals(1, $links[1]->getPageTarget());
+        $this->assertEquals(712 - 14 - 24, $links[1]->getYTarget());
+    }
+
+    public function testStringHtmlLinkToFileStaysPlain()
+    {
+        $html = new Parser();
+        $html->parseHtml('<p><a href="two.html">Two</a></p>');
+        $html->process();
+        $html->parseHtmlFile(__DIR__ . '/../../tmp/html/links/two.html');
+        $this->assertEmpty($html->process()->getPage(1)->getAnnotations());
+    }
+
+    public function testIdOnTableThatMovesToNextPageTargetsItsPage()
+    {
+        $doc  = Parser::parseString('<p><a href="#tbl">to table</a></p>' . str_repeat('<p>Filler</p>', 17) .
+            '<table id="tbl"><tr><td>cell a</td><td>cell b</td></tr></table>')->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(2, $link->getPageTarget());
+        $this->assertGreaterThan(60, $link->getYTarget());
+    }
+
+    public function testIdOnFormThatMovesToNextPageTargetsItsPage()
+    {
+        $doc  = Parser::parseString('<p><a href="#frm">to form</a></p>' . str_repeat('<p>Filler</p>', 17) .
+            '<form id="frm"><input type="text" name="name"></form>')->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(2, $link->getPageTarget());
+        $this->assertGreaterThan(60, $link->getYTarget());
+    }
+
+    public function testJavascriptLinkStaysPlainText()
+    {
+        $page = Parser::parseString('<p><a href="javascript:alert(1)">x</a> <a href="JavaScript:void(0)">y</a></p>')->process()->getPage(1);
+        $this->assertEmpty($page->getAnnotations());
+    }
+
+    public function testEmIsItalic()
+    {
+        $doc = Parser::parseString('<p>Plain <em>slanted</em></p>')->process();
+        $this->assertEquals('Arial,Italic', $this->runFont($doc, 'slanted'));
+        $this->assertEquals('Arial', $this->runFont($doc, 'Plain'));
+    }
+
+    public function testStrongEmIsBoldItalic()
+    {
+        $doc = Parser::parseString('<p><strong>Both <em>styles</em></strong></p>')->process();
+        $this->assertEquals('Arial,BoldItalic', $this->runFont($doc, 'styles'));
+    }
+
+    public function testNumberWeightPicksBold()
+    {
+        $doc = Parser::parseString('<p style="font-weight: 600">Heavy</p><p style="font-weight: 500">Medium</p>')->process();
+        $this->assertEquals('Arial,Bold', $this->runFont($doc, 'Heavy'));
+        $this->assertEquals('Arial', $this->runFont($doc, 'Medium'));
+    }
+
+    public function testFontStyleNormalTurnsItalicOff()
+    {
+        $doc = Parser::parseString('<p><em>a <span style="font-style: normal">upright</span></em></p>')->process();
+        $this->assertEquals('Arial', $this->runFont($doc, 'upright'));
+    }
+
+    public function testNamedWeightFaceFromCss()
+    {
+        $parser = new Parser(FontFaceTest::docWithFaces(['Brand-Regular', 'Brand-SemiBold']));
+        $parser->parseCss('p { font-family: Brand-Regular; } strong { font-weight: 600; }');
+        $parser->parseHtml('<p>Text <strong>semi</strong></p>');
+        $doc = $parser->process();
+        $this->assertEquals('Brand-SemiBold', $this->runFont($doc, 'semi'));
+        $this->assertEquals('Brand-Regular', $this->runFont($doc, 'Text'));
+    }
+
+    public function testItalicInheritsThroughWeights()
+    {
+        $parser = new Parser(FontFaceTest::docWithFaces(['Brand-Regular', 'Brand-SemiBold', 'Brand-Bold', 'Brand-BoldItalic']));
+        $parser->parseCss('p { font-family: Brand-Regular; font-weight: 600; }');
+        $parser->parseHtml('<p>Semi <strong>bold <em>both</em></strong></p>');
+        $doc = $parser->process();
+        $this->assertEquals('Brand-SemiBold', $this->runFont($doc, 'Semi'));
+        $this->assertEquals('Brand-BoldItalic', $this->runFont($doc, 'both'));
+    }
+
+    /**
+     * The font of the first text-stream run whose string contains a word
+     */
+    protected function runFont(Document $doc, string $word): ?string
+    {
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            foreach ($doc->getPage($p)->getTextStreams() as $stream) {
+                foreach ($stream->getTextStreams() as $run) {
+                    if (str_contains($run['string'], $word)) {
+                        return $run['font'];
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    public function testBolderIsRelativeToTheInheritedWeight()
+    {
+        // 300 inherited: bolder is 400, however many rules say bolder - not 700 from stacking them
+        $parser = Parser::parseString(
+            '<style>.a { font-weight: bolder; }</style>' .
+            '<p style="font-weight: 300">Light <span class="a" style="font-weight: bolder">once</span></p>'
+        );
+        $this->assertEquals('Arial', $this->runFont($parser->process(), 'once'));
+    }
+
+    public function testBAndIAreBoldAndItalic()
+    {
+        $doc = Parser::parseString('<p><b>heavy</b> and <i>slanted</i></p>')->process();
+        $this->assertEquals('Arial,Bold', $this->runFont($doc, 'heavy'));
+        $this->assertEquals('Arial,Italic', $this->runFont($doc, 'slanted'));
+    }
+
+    public function testBodyFontIsInherited()
+    {
+        $parser = new Parser();
+        $parser->parseCss('body { font-family: Courier; } h2 { font-weight: 500; }');
+        $parser->parseHtml('<html><body><h1>Title</h1><h2>Sub</h2><p>Text</p><ul><li>Item</li></ul></body></html>');
+        $doc = $parser->process();
+        $this->assertEquals('Courier', $this->runFont($doc, 'Text'));
+        $this->assertEquals('Courier', $this->runFont($doc, 'Item'));
+        $this->assertEquals('Courier-Bold', $this->runFont($doc, 'Title'));
+        $this->assertEquals('Courier', $this->runFont($doc, 'Sub'));
+    }
+
+    public function testHtmlFontIsInheritedThroughBody()
+    {
+        $parser = new Parser();
+        $parser->parseCss('html { font-family: Courier; } body { color: #ff0000; }');
+        $parser->parseHtml('<html><body><p>Text</p></body></html>');
+        $this->assertEquals('Courier', $this->runFont($parser->process(), 'Text'));
+    }
+
+    public function testSelectorsMatchHtmlAndBodyAsAncestors()
+    {
+        $parser = new Parser();
+        $parser->parseCss('body p { font-family: Courier; } body > h2 { font-family: TimesNewRoman; } html .x { font-weight: bold; }');
+        $parser->parseHtml('<html><body><h2>Head</h2><p>Text <span class="x">x-word</span></p><div><h2>Nested</h2></div></body></html>');
+        $doc = $parser->process();
+        $this->assertEquals('Courier', $this->runFont($doc, 'Text'));
+        $this->assertEquals('TimesNewRoman,Bold', $this->runFont($doc, 'Head'));
+        $this->assertEquals('Arial,Bold', $this->runFont($doc, 'Nested'));   // not a child of body
+        $this->assertEquals('Courier-Bold', $this->runFont($doc, 'x-word'));
+    }
+
+    public function testPercentWidthIsOfTheContainingBlock()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-rgb.jpg" width="50%">', __DIR__ . '/../../tmp/images');
+        $image = $html->process()->getPage(1)->getImages()[0]['image'];
+        $this->assertEqualsWithDelta(246, $image->getResizedWidth(), 0.5);   // half of 492, not of 612
+    }
+
+    public function testMaxWidthShrinksAWideImage()
+    {
+        $html = new Parser();
+        $html->parseCss('img { max-width: 100%; }');
+        $html->parseHtml('<img src="logo-rgb.jpg" width="700">', __DIR__ . '/../../tmp/images');
+        $image = $html->process()->getPage(1)->getImages()[0]['image'];
+        $this->assertEqualsWithDelta(492, $image->getResizedWidth(), 0.5);
+        $this->assertEqualsWithDelta(205, $image->getResizedHeight(), 0.5);   // proportions kept
+    }
+
+    public function testMaxWidthInPixelsAndANarrowImage()
+    {
+        $html = new Parser();
+        $html->parseCss('.a { max-width: 100px; } .b { max-width: 100%; }');
+        $html->parseHtml('<img class="a" src="logo-rgb.jpg"><img class="b" src="logo-rgb.jpg">', __DIR__ . '/../../tmp/images');
+        $images = $html->process()->getPage(1)->getImages();
+        $this->assertEqualsWithDelta(100, $images[0]['image']->getResizedWidth(), 0.5);
+        $this->assertNull($images[1]['image']->getResizedWidth());   // 240 fits: left as it is
+    }
+
+    public function testMaxWidthInAListItemUsesItsNarrowerBlock()
+    {
+        $html = new Parser();
+        $html->parseCss('img { max-width: 100%; }');
+        $html->parseHtml('<ul><li><img src="logo-rgb.jpg" width="700"></li></ul>', __DIR__ . '/../../tmp/images');
+        $image = $html->process()->getPage(1)->getImages()[0]['image'];
+        $this->assertEqualsWithDelta(462, $image->getResizedWidth(), 0.5);   // 492 less the list's 30 indent
+    }
+
+    public function testImageThatDoesNotFitMovesToNextPage()
+    {
+        $html = new Parser();
+        $html->parseHtml(str_repeat('<p>Filler</p>', 16) . '<img src="logo-rgb.jpg">', __DIR__ . '/../../tmp/images');
+        $doc = $html->process();
+        $this->assertEmpty($doc->getPage(1)->getImages());
+        $this->assertEquals(712 - 100, $doc->getPage(2)->getImages()[0]['y']);
+    }
+
+    public function testImageTallerThanAPageShrinksToFit()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-rgb.jpg" style="height: 1000px">', __DIR__ . '/../../tmp/images');
+        $doc   = $html->process();
+        $entry = $doc->getPage(1)->getImages()[0];
+        $this->assertEqualsWithDelta(652, $entry['image']->getResizedHeight(), 0.5);
+        $this->assertEqualsWithDelta(60, $entry['y'], 0.5);
+    }
+
+    public function testImageMovedToNextPageTakesItsTarget()
+    {
+        $html = new Parser();
+        $html->parseHtml('<p><a href="#pic">pic</a></p>' . str_repeat('<p>Filler</p>', 15) . '<img id="pic" src="logo-rgb.jpg">', __DIR__ . '/../../tmp/images');
+        $doc  = $html->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(2, $link->getPageTarget());
+        $this->assertEquals(712, $link->getYTarget());
+    }
+
+    public function testNamedPagesLinkBySiteAddress()
+    {
+        $html = new Parser();
+        $html->parseHtml('<p><a href="/orders/creating-orders#totals">Totals</a> <a href="/orders/creating-orders">Page</a></p>', null, '/index');
+        $html->process();
+        $html->parseHtml(str_repeat('<p>Filler</p>', 30) . '<h2 id="totals">Totals</h2>', null, '/orders/creating-orders');
+        $doc   = $html->process();
+        $links = array_map(fn($a) => $a['annotation'], $doc->getPage(1)->getAnnotations());
+        $this->assertCount(2, $links);
+        $this->assertGreaterThan(1, $links[0]->getPageTarget());
+        $this->assertEquals(1, $links[1]->getPageTarget());
+        $this->assertEquals(712 - 14 - 24, $links[1]->getYTarget());   // the page starts below /index's paragraph
+    }
+
+    public function testNamedPageLinksBackToAnEarlierPage()
+    {
+        $html = new Parser();
+        $html->parseHtml('<h2 id="top">Top</h2>', null, '/a');
+        $html->process();
+        $html->parseHtml('<p><a href="/a#top">Back</a></p>', null, '/b');
+        $doc  = $html->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(1, $link->getPageTarget());
+        $this->assertEquals(712, $link->getYTarget());
+    }
+
+    public function testPageNameWinsOverFile()
+    {
+        $dir  = __DIR__ . '/../../tmp/html/links';
+        $html = new Parser();
+        $html->parseHtmlFile($dir . '/one.html');   // links to two.html#setup and two.html
+        $html->process();
+        $html->parseHtml('<p id="setup">Named</p>', null, 'two.html');
+        $html->process();
+        $html->parseHtmlFile($dir . '/two.html');
+        $doc   = $html->process();
+        $links = array_map(fn($a) => $a['annotation'], $doc->getPage(1)->getAnnotations());
+        $this->assertCount(2, $links);
+        foreach ($links as $link) {
+            $this->assertEquals(1, $link->getPageTarget());
+            $this->assertEquals(712 - 14 - 24, $link->getYTarget());   // the named page, not the file further on
+        }
+    }
+
+    public function testUnnamedStringLinkToSiteAddressStaysPlain()
+    {
+        $html = new Parser();
+        $html->parseHtml('<p><a href="/nowhere">Nowhere</a></p>');
+        $this->assertEmpty($html->process()->getPage(1)->getAnnotations());
+    }
+
+    public function testPlainCellGeometryIsUnchanged()
+    {
+        $long = str_repeat('A much longer cell that wraps onto more lines ', 3);
+        $doc  = Parser::parseString('<table><tr><td>Short label here</td><td>' . $long . '</td></tr>' .
+            '<tr><td>Beta</td><td>Row</td></tr></table><p>After</p>')->process();
+        // Each baseline sits a cell line's half leading (1) and font size (10) below its row's top
+        $this->assertEqualsWithDelta([60, 701], $this->textStart($doc, 'Short'), 0.01);
+        $this->assertEqualsWithDelta([110.84588243906, 701], $this->textStart($doc, 'A much'), 0.01);
+        // Rows are two of a cell's 12pt lines (1.2 x 10) tall
+        $this->assertEqualsWithDelta([60, 677], $this->textStart($doc, 'Beta'), 0.01);
+        $this->assertEqualsWithDelta([110.84588243906, 677], $this->textStart($doc, 'Row'), 0.01);
+        $this->assertEqualsWithDelta([60, 630.8], $this->textStart($doc, 'After'), 0.01);
+    }
+
+    public function testLinkInCellIsClickable()
+    {
+        $page = Parser::parseString('<table><tr><td>See <a href="https://example.com/">the site</a></td><td>Other</td></tr></table>')
+            ->process()->getPage(1);
+        $this->assertCount(1, $page->getAnnotations());
+        $this->assertEquals('https://example.com/', $page->getAnnotations()[0]['annotation']->getUrl());
+    }
+
+    public function testLinkInCellIsBlue()
+    {
+        $doc   = Parser::parseString('<table><tr><td>See <a href="https://example.com/">the site</a></td></tr></table>')->process();
+        $color = $this->runColor($doc, 'the site');
+        $this->assertEquals([0, 0, 255], [$color->getR(), $color->getG(), $color->getB()]);
+    }
+
+    public function testBoldAndCodeInCell()
+    {
+        $doc = Parser::parseString('<table><tr><td><b>Heavy</b> and <code>mono</code></td></tr></table>')->process();
+        $this->assertEquals('Arial,Bold', $this->runFont($doc, 'Heavy'));
+        $this->assertEquals('Courier', $this->runFont($doc, 'mono'));
+    }
+
+    public function testWrappedLinkInCellGetsABoxPerLine()
+    {
+        $doc  = Parser::parseString('<table><tr><td><a href="https://example.com/">' . str_repeat('link words ', 8) . '</a></td>' .
+            '<td>' . str_repeat('Other text that fills the rest of the table. ', 3) . '</td></tr></table>')->process();
+        $page  = $doc->getPage(1);
+        $boxes = $page->getAnnotations();
+        $right = $this->textStart($doc, 'Other')[0];
+        $this->assertGreaterThan(1, count($boxes));
+        foreach ($boxes as $box) {
+            $this->assertGreaterThanOrEqual(60, $box['x']);
+            $this->assertLessThanOrEqual($right, $box['x'] + $box['annotation']->getWidth());
+        }
+    }
+
+    public function testIdInCellTargetsItsRow()
+    {
+        $doc  = Parser::parseString('<p><a href="#cell">to cell</a></p>' . str_repeat('<p>Filler</p>', 16) .
+            '<table><tr><td>Row <span id="cell">c</span></td></tr></table>')->process();
+        $link = $doc->getPage(1)->getAnnotations()[0]['annotation'];
+        $this->assertEquals(2, $link->getPageTarget());
+        $this->assertEquals(712, $link->getYTarget());
+    }
+
+    /**
+     * Where the text that starts with a word starts - as page text, or as a text stream's first run
+     */
+    protected function textStart(Document $doc, string $word): ?array
+    {
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            foreach ($doc->getPage($p)->getText() as $text) {
+                if (str_starts_with($text['text']->getString(), $word)) {
+                    return [$text['x'], $text['y']];
+                }
+            }
+            foreach ($doc->getPage($p)->getTextStreams() as $stream) {
+                if (str_starts_with($stream->getTextStreams()[0]['string'] ?? '', $word)) {
+                    return [$stream->getStartX(), $stream->getStartY()];
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The colour of the first text-stream run whose string contains a word
+     */
+    protected function runColor(Document $doc, string $word): mixed
+    {
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            foreach ($doc->getPage($p)->getTextStreams() as $stream) {
+                foreach ($stream->getTextStreams() as $run) {
+                    if (str_contains($run['string'], $word)) {
+                        return $run['color'];
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Each text stream on a page - a table cell, or a block of text - with its first line's start
+     * and its first run's colour
+     */
+    protected function cellTexts(\Pop\Pdf\Document\Page $page): array
+    {
+        $texts = [];
+        foreach ($page->getTextStreams() as $stream) {
+            $runs    = $stream->getTextStreams();
+            $texts[] = [
+                'string' => implode(' ', array_column($runs, 'string')),
+                'x'      => $stream->getStartX(),
+                'y'      => $stream->getStartY(),
+                'color'  => $runs[0]['color'] ?? null
+            ];
+        }
+        return $texts;
+    }
+
+    public function testCellTextNeverRunsIntoTheNextRow()
+    {
+        // A table where a line fills a cell to its edge: the row is measured with the same layout it's drawn with
+        $html = '<style>td{padding:3px;font-size:8px}</style><table border="1"><tr><td width="62">$19.99 dolor lorem $19.99</td><td width="129">WWW iii W iii x.y $19.99</td><td width="123">WWW lorem lorem a ipsum iii lorem WWW dolor ipsum W the x.y</td></tr><tr><td>W iii mmmm x.y mmmm sit to the WWW Hello</td><td>dolor a a x.y lorem W $19.99 WWW x.y</td><td>$19.99 to W x.y a dolor longerword W lorem</td></tr><tr><td>lorem lorem lorem W $19.99 to amet, lorem sit Hello a Hello dolor</td><td>lorem x.y longerword W x.y WWW WWW amet,</td><td>a amet, $19.99 a iii the to lorem Hello $19.99 amet,</td></tr><tr><td>iii Hello W lorem ipsum iii W lorem iii to amet, sit mmmm lorem</td><td>sit sit iii to sit WWW WWW ipsum amet, ipsum</td><td>amet, W</td></tr><tr><td>x.y lorem sit</td><td>to a Hello mmmm W</td><td>W sit ipsum dolor Hello W to mmmm $19.99 $19.99 lorem lorem</td></tr><tr><td>a WWW ipsum</td><td>lorem the dolor WWW mmmm iii a longerword mmmm sit W lorem</td><td>Hello ipsum W the dolor dolor</td></tr><tr><td></td><td>a $19.99 longerword longerword</td><td>a lorem sit sit</td></tr><tr><td>iii the WWW</td><td>longerword lorem a a sit mmmm dolor sit x.y dolor ipsum the amet, mmmm</td><td>dolor ipsum longerword ipsum x.y amet, dolor amet, WWW iii</td></tr><tr><td>WWW the sit W $19.99 lorem WWW amet,</td><td>x.y amet, Hello mmmm longerword dolor to a x.y Hello lorem x.y</td><td>ipsum dolor dolor dolor</td></tr><tr><td>dolor iii to lorem lorem</td><td>Hello dolor Hello iii mmmm longerword W to the the x.y ipsum ipsum</td><td>sit ipsum the lorem x.y WWW the the WWW longerword</td></tr><tr><td>W ipsum x.y sit longerword iii ipsum amet, x.y amet, W x.y mmmm W</td><td>mmmm x.y a to a</td><td>longerword</td></tr><tr><td>longerword sit to mmmm lorem W a amet,</td><td>lorem a</td><td>$19.99 WWW to a</td></tr></table>';
+        $doc  = Parser::parseString($html)->process();
+        $fonts   = $doc->getFonts();
+        $columns = [];
+        foreach ($doc->getPage(1)->getTextStreams() as $stream) {
+            $boxes = $stream->getRunBoxes(array_keys($stream->getTextStreams()), $fonts);
+            $columns[(string)round($stream->getStartX(), 2)][] = [
+                'top'    => max(array_map(fn($b) => $b['y'] + $b['height'], $boxes)),
+                'bottom' => min(array_column($boxes, 'y'))
+            ];
+        }
+        foreach ($columns as $cells) {
+            usort($cells, fn($a, $b) => $b['top'] <=> $a['top']);
+            for ($i = 1; $i < count($cells); $i++) {
+                // The cell's last line ends above the first line of the cell below it
+                $this->assertGreaterThanOrEqual($cells[$i]['top'], $cells[$i - 1]['bottom']);
+            }
+        }
+    }
+
+    public function testCellLineThatExactlyFillsItsWidthStaysOnOneLine()
+    {
+        // 11 Courier characters at 10pt are exactly 66 wide - the old cell layout kept them on one line
+        $doc    = Parser::parseString('<table><tr><td style="width: 66px; font-family: Courier;">aaaaa bbbbb</td>' .
+            '<td>Other</td></tr></table>')->process();
+        $stream = $doc->getPage(1)->getTextStreams()[0];
+        $boxes  = $stream->getRunBoxes(array_keys($stream->getTextStreams()), $doc->getFonts());
+        $this->assertCount(1, array_unique(array_column($boxes, 'y')));
+    }
+
+    public function testImageMovedToNextPageTakesItsBoxWithIt()
+    {
+        $html = new Parser();
+        $html->parseHtml(str_repeat('<p>Filler</p>', 16) . '<div style="background-color: #cccccc;"><img src="logo-rgb.jpg"></div>',
+            __DIR__ . '/../../tmp/images');
+        $doc = $html->process();
+        $this->assertFalse($doc->getPage(1)->hasBackgroundPaths());   // no empty slice left behind
+        $this->assertTrue($doc->getPage(2)->hasBackgroundPaths());
+    }
+
+    public function testSizedImagesKeepTheirPixels()
+    {
+        // A width attribute, CSS width and height, max-width, and shrinking to fit a page all change only the size on the page
+        $html = new Parser();
+        $html->parseCss('.w { width: 120px; } .h { height: 50px; } .m { max-width: 100px; }');
+        $html->parseHtml('<img src="logo-rgb.jpg" width="100"><img class="w" src="logo-rgb.jpg"><img class="h" src="logo-rgb.jpg">' .
+            '<img class="m" src="logo-rgb.jpg"><img src="logo-rgb.jpg" style="height: 1000px">', __DIR__ . '/../../tmp/images');
+        $doc    = $html->process();
+        $images = [];
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            $images = array_merge($images, array_column($doc->getPage($p)->getImages(), 'image'));
+        }
+        $this->assertCount(5, $images);
+        foreach ($images as $image) {
+            $this->assertTrue($image->isPreserveResolution());
+        }
+    }
+
+    public function testSizedImageIsEmbeddedAtItsOwnResolution()
+    {
+        $html = new Parser();
+        $html->parseHtml('<img src="logo-rgb.jpg" width="100">', __DIR__ . '/../../tmp/images');
+        $doc = $html->process();
+        $doc->setCompression(false);
+        $pdf = (string)$doc;
+        $this->assertMatchesRegularExpression('/\/Subtype \/Image\s+\/Width 240\s+\/Height 100/', $pdf);
+    }
+
+    /**
+     * The text a one-page document prints, its drawn strings joined as drawn (standard fonts)
+     */
+    protected function printedText(Document $doc): string
+    {
+        $doc->setCompression(false);
+        preg_match_all('/\(((?:[^()\\\\]|\\\\.)*)\)Tj/s', (string)$doc, $matches);
+        return mb_convert_encoding(stripcslashes(implode('', $matches[1])), 'UTF-8', 'Windows-1252');
+    }
+
+    public function testSpaceBeforePunctuationAfterInlineElementIsKept()
+    {
+        foreach (['strong', 'em'] as $tag) {
+            foreach (['(', '[', '"', "\u{201C}", '-', "\u{2014}", '&amp;', '$', '/', '#', '*'] as $char) {
+                $doc     = Parser::parseString("<p>X <{$tag}>B</{$tag}> {$char}z</p>")->process();
+                $printed = html_entity_decode($char);
+                $this->assertSame("X B {$printed}z", $this->printedText($doc), "<{$tag}> then {$printed}");
+            }
+        }
+    }
+
+    public function testNoSpaceIsAddedWhereTheHtmlHasNone()
+    {
+        $this->assertSame('see (B)', $this->printedText(Parser::parseString('<p>see (<b>B</b>)</p>')->process()));
+        $this->assertSame('foobarbaz', $this->printedText(Parser::parseString('<p>foo<b>bar</b>baz</p>')->process()));
+    }
+
+    public function testSpaceBetweenInlineElementsIsKept()
+    {
+        $this->assertSame('A B', $this->printedText(Parser::parseString('<p><b>A</b> <b>B</b></p>')->process()));
+    }
+
+    public function testWhitespaceBetweenBlocksAddsNothing()
+    {
+        $spaced = Parser::parseString("<div>\n  <p>A</p>\n  <p>B</p>\n</div>\n<p>C</p>")->process();
+        $tight  = Parser::parseString('<div><p>A</p><p>B</p></div><p>C</p>')->process();
+        $this->assertCount(count($tight->getPage(1)->getTextStreams()), $spaced->getPage(1)->getTextStreams());
+        $this->assertEquals($this->textStart($tight, 'B'), $this->textStart($spaced, 'B'));
+        $this->assertEquals($this->textStart($tight, 'C'), $this->textStart($spaced, 'C'));
+    }
+
+    public function testCentredTextIgnoresSourceWhitespace()
+    {
+        $spaced = Parser::parseString("<p style=\"text-align: center\">\n  Title\n</p>")->process();
+        $tight  = Parser::parseString('<p style="text-align: center">Title</p>')->process();
+        $this->assertSame($this->printedText($tight), $this->printedText($spaced));
+        // Drawn at the same place
+        $spaced->setCompression(false);
+        $tight->setCompression(false);
+        preg_match_all('/[\d.]+ [\d.]+ Tm/', (string)$spaced, $spacedAt);
+        preg_match_all('/[\d.]+ [\d.]+ Tm/', (string)$tight, $tightAt);
+        $this->assertNotEmpty($tightAt[0]);
+        $this->assertSame($tightAt[0], $spacedAt[0]);
+    }
+
+    public function testWhitespaceBetweenListAndTableTagsAddsNothing()
+    {
+        $html   = "<ul>\n  <li>One</li>\n  <li>Two</li>\n</ul>\n<table>\n  <tr>\n    <td>a</td>\n    <td>b</td>\n  </tr>\n" .
+            "  <tr>\n    <td>c</td>\n    <td>d</td>\n  </tr>\n</table>\n<p>End</p>";
+        $spaced = Parser::parseString($html)->process();
+        $tight  = Parser::parseString((string)preg_replace('/>\s+</', '><', $html))->process();
+        $this->assertCount(count($tight->getPage(1)->getTextStreams()), $spaced->getPage(1)->getTextStreams());
+        $this->assertCount(count($tight->getPage(1)->getPaths()), $spaced->getPage(1)->getPaths());
+        foreach (['One', 'Two', 'a', 'b', 'c', 'd', 'End'] as $word) {
+            $this->assertEquals($this->textStart($tight, $word), $this->textStart($spaced, $word), $word);
+        }
+    }
+
+    public function testListItemWithOnlyWhitespaceDrawsNothing()
+    {
+        $spaced = Parser::parseString("<ol><li> </li><li>\n</li><li>B</li></ol>")->process();
+        $tight  = Parser::parseString('<ol><li></li><li></li><li>B</li></ol>')->process();
+        $this->assertCount(count($tight->getPage(1)->getTextStreams()), $spaced->getPage(1)->getTextStreams());
+        $this->assertCount(count($tight->getPage(1)->getText()), $spaced->getPage(1)->getText());
+        $this->assertEquals($this->textStart($tight, 'B'), $this->textStart($spaced, 'B'));
+    }
+
+    public function testCssPreTextHasNoSpaceAddedAtItsEdges()
+    {
+        $runs = Parser::parseString("<p style=\"white-space: pre\">\n  a\n  b\n</p>")->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals(['a', '  b'], array_column($runs, 'string'));
+
+        // Spaces around inline elements inside it are kept
+        $this->assertSame('x B y', $this->printedText(Parser::parseString('<p style="white-space: pre">x <b>B</b> y</p>')->process()));
+
+        // A <pre> keeps its text exactly as written
+        $runs = Parser::parseString('<pre> x </pre>')->process()->getPage(1)->getTextStreams()[0]->getTextStreams();
+        $this->assertEquals([' x '], array_column($runs, 'string'));
+    }
+
+    public function testCentredHeadingWithTrailingCommentStaysCentred()
+    {
+        $at = [];
+        foreach (["<h1 style=\"text-align: center\">\n Title\n</h1>", "<h1 style=\"text-align: center\">\n Title\n <!-- note -->\n</h1>"] as $html) {
+            $doc = Parser::parseString($html)->process();
+            $doc->setCompression(false);
+            preg_match_all('/[\d.]+ [\d.]+ Tm/', (string)$doc, $matches);
+            $at[] = $matches[0];
+        }
+        $this->assertNotEmpty($at[0]);
+        $this->assertSame($at[0], $at[1]);
+    }
+
+    public function testThIsBoldByDefault()
+    {
+        $doc = Parser::parseString('<table><tr><th>Head</th></tr><tr><td>Body</td></tr></table>')->process();
+        $this->assertSame('Arial,Bold', $this->runFont($doc, 'Head'));
+        $this->assertSame('Arial', $this->runFont($doc, 'Body'));
+
+        // Stylesheet rules still win
+        $html = new Parser();
+        $html->parseCss('th { font-weight: normal; }');
+        $html->parseHtml('<table><tr><th>Head</th></tr></table>');
+        $this->assertSame('Arial', $this->runFont($html->process(), 'Head'));
+    }
+
+    public function testLineHeightUnits()
+    {
+        $expected = ['20px' => 20, '15pt' => 15, '1.5' => 15, '1.5em' => 15, '150%' => 15, 'normal' => 12];
+        foreach ($expected as $value => $points) {
+            $html = new Parser();
+            $html->parseCss('p { font-size: 10px; line-height: ' . $value . '; }');
+            $this->assertEqualsWithDelta($points, $html->prepareNodeStyles('p')['lineHeight'], 0.001, $value);
+        }
+    }
+
+    public function testLineHeightDefaultsToNormal()
+    {
+        $html = new Parser();
+        $this->assertEqualsWithDelta(14.4, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+        $this->assertEqualsWithDelta(38.4, $html->prepareNodeStyles('h1')['lineHeight'], 0.001);
+    }
+
+    public function testUnitlessLineHeightIsInheritedAsAFactor()
+    {
+        $html = new Parser();
+        $html->parseCss('div { font-size: 10px; line-height: 2; } span { font-size: 20px; }');
+        $div = $html->prepareNodeStyles('div');
+        $this->assertEqualsWithDelta(20, $div['lineHeight'], 0.001);
+        $this->assertEqualsWithDelta(40, $html->prepareNodeStyles('span', [], $div)['lineHeight'], 0.001);
+    }
+
+    public function testEmLineHeightIsInheritedAsPoints()
+    {
+        $html = new Parser();
+        $html->parseCss('div { font-size: 10px; line-height: 2em; } span { font-size: 20px; }');
+        $div = $html->prepareNodeStyles('div');
+        $this->assertEqualsWithDelta(20, $div['lineHeight'], 0.001);
+        $this->assertEqualsWithDelta(20, $html->prepareNodeStyles('span', [], $div)['lineHeight'], 0.001);
+    }
+
+    public function testFontSizeAfterLineHeightInTheSameRule()
+    {
+        $html = new Parser();
+        $html->parseCss('p { line-height: 1.5; font-size: 20px; }');
+        $this->assertEqualsWithDelta(30, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+    }
+
+    public function testSetDefaultLineHeight()
+    {
+        $html = new Parser();
+        $html->setDefaultStyle('line-height', '1.5');
+        $this->assertSame('1.5', $html->getDefaultStyle('line-height'));
+        $this->assertEqualsWithDelta(18, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+
+        $html = new Parser();
+        $html->setDefaultStyle('line-height', '20px');
+        $this->assertEqualsWithDelta(20, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+    }
+
+    /**
+     * Parse HTML with a stylesheet and process it
+     */
+    protected function cssDoc(string $css, string $html): Document
+    {
+        $parser = new Parser();
+        $parser->parseCss($css);
+        $parser->parseHtml($html);
+        return $parser->process();
+    }
+
+    /**
+     * The baselines of a stream's lines, top first
+     */
+    protected function lineBaselines(Document $doc, \Pop\Pdf\Document\Page\Text\Stream $stream): array
+    {
+        $boxes = $stream->getRunBoxes(array_keys($stream->getTextStreams()), $doc->getFonts());
+        $lines = array_values(array_unique(array_map(fn($b) => round($b['y'] + 0.2 * $b['height'], 3), $boxes)));
+        rsort($lines);
+        return $lines;
+    }
+
+    public function testSingleLineListItemsAreALineHeightApart()
+    {
+        $doc = $this->cssDoc('li { font-size: 10px; line-height: 20px; } ul { margin: 0; }', '<ul><li>S1</li><li>S2</li></ul>');
+        $this->assertEqualsWithDelta(20, $this->textStart($doc, 'S1')[1] - $this->textStart($doc, 'S2')[1], 0.5);
+    }
+
+    public function testParagraphsAreLinesTimesLineHeightTall()
+    {
+        $doc = $this->cssDoc('p { font-size: 10px; line-height: 20px; margin: 0; }',
+            '<p>One</p><p>' . str_repeat('Second paragraph words ', 40) . '</p><p>End</p>');
+        $streams = $doc->getPage(1)->getTextStreams();
+        $lines   = count($this->lineBaselines($doc, $streams[1]));
+        $this->assertGreaterThan(1, $lines);
+        $this->assertEqualsWithDelta(20 * (1 + $lines), $this->textStart($doc, 'One')[1] - $this->textStart($doc, 'End')[1], 0.5);
+    }
+
+    public function testTextIsCentredInItsLine()
+    {
+        $tall  = $this->cssDoc('p { font-size: 10px; line-height: 20px; margin: 0; }', '<p>Text</p>');
+        $tight = $this->cssDoc('p { font-size: 10px; line-height: 10px; margin: 0; }', '<p>Text</p>');
+        $this->assertEqualsWithDelta(5, $this->textStart($tight, 'Text')[1] - $this->textStart($tall, 'Text')[1], 0.5);
+    }
+
+    public function testParagraphAcrossPagesEndsAtItsLastLine()
+    {
+        $words = [];
+        for ($i = 1; $i <= 900; $i++) {
+            $words[] = "w{$i}";
+        }
+        $doc = $this->cssDoc('p { font-size: 10px; line-height: 20px; margin: 0; }', '<p>' . implode(' ', $words) . '</p><p>After</p>');
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+
+        $last    = $doc->getPage($doc->getNumberOfPages());
+        $streams = $last->getTextStreams();
+        $lines   = $this->lineBaselines($doc, $streams[0]);
+        $this->assertEqualsWithDelta(end($lines) - 20, $this->textStart($doc, 'After')[1], 0.5);
+
+        // No word lost or doubled across the break
+        $this->assertSame(implode('', $words) . 'After', str_replace(' ', '', $this->printedText($doc)));
+    }
+
+    public function testBoxEnclosesHalfLeading()
+    {
+        $doc  = Parser::parseString('<p style="background-color: #cccccc; line-height: 30px; font-size: 10px; margin: 0;">x</p>')->process();
+        [$bottom, $top] = $this->rectSpan($doc->getPage(1)->getBackgroundPaths()[0]);
+        $this->assertEqualsWithDelta(30, $top - $bottom, 0.5);
+        $this->assertEqualsWithDelta($top - 20, $this->textStart($doc, 'x')[1], 0.5);
+    }
+
+    public function testListMarkerSitsOnItsItemsFirstBaseline()
+    {
+        $doc = $this->cssDoc('li { line-height: 24px; }',
+            '<ol><li>One</li><li>Two<ol><li>Inner</li></ol></li><li><p>Para</p></li></ol>');
+        $baselines = array_map(fn($s) => round($s->getStartY(), 3), $doc->getPage(1)->getTextStreams());
+        $markers   = $doc->getPage(1)->getText();
+        $this->assertCount(4, $markers);
+        foreach ($markers as $marker) {
+            $this->assertContains(round($marker['y'], 3), $baselines);
+        }
+    }
+
+    public function testSmallLineHeightOverlapsWithoutBreaking()
+    {
+        $doc = $this->cssDoc('p { font-size: 20px; line-height: 0.8; margin: 0; }', '<p>First</p><p>Second</p>');
+        $first  = $this->textStart($doc, 'First')[1];
+        $second = $this->textStart($doc, 'Second')[1];
+        $this->assertEqualsWithDelta(16, $first - $second, 0.5);
+    }
+
+    public function testBlockStartingWithADifferentSizeIsLinesTimesLineHeightTall()
+    {
+        foreach (['<span style="font-size: 24px;">Big</span> tail', '<span style="font-size: 6px;">small</span> tail', 'tail <span style="font-size: 24px;">Big</span>'] as $inner) {
+            $doc = $this->cssDoc('p { font-size: 10px; line-height: 20px; margin: 0; }', '<p>' . $inner . '</p><p>After</p>');
+            $streams = $doc->getPage(1)->getTextStreams();
+            $this->assertEqualsWithDelta(20, $streams[0]->getStartY() - $streams[1]->getStartY(), 0.5, $inner);
+        }
+    }
+
+    public function testCellStartingWithADifferentSizeIsLinesTimesLineHeightTall()
+    {
+        $doc = $this->cssDoc('td { font-size: 10px; line-height: 20px; padding: 0; }',
+            '<table><tr><td><span style="font-size: 24px;">Big</span> tail</td></tr><tr><td>Next</td></tr></table>');
+        $this->assertEqualsWithDelta(20, $this->textStart($doc, 'Big')[1] - $this->textStart($doc, 'Next')[1], 0.5);
+    }
+
+    public function testLineHeightInAnUnsupportedUnitIsIgnored()
+    {
+        // Not read as points - the line height stays what it would be without the rule ('normal', 1.2 x 10)
+        foreach (['2vh', '1in', '2ex', '150 %', '1,5'] as $value) {
+            $html = new Parser();
+            $html->parseCss('p { font-size: 10px; line-height: ' . $value . '; }');
+            $this->assertEqualsWithDelta(12, $html->prepareNodeStyles('p')['lineHeight'], 0.001, $value);
+        }
+    }
+
+    public function testBrStartsANewLine()
+    {
+        $doc   = $this->cssDoc('p { font-size: 10px; line-height: 20px; margin: 0; }', '<p>a <b>x</b><br>b<br><br>c</p><p>After</p>');
+        $first = $doc->getPage(1)->getTextStreams()[0];
+        // a x / b / (empty) / c - each break is one line height down
+        $boxes = $first->getRunBoxes(array_keys($first->getTextStreams()), $doc->getFonts());
+        $ys    = array_values(array_unique(array_map(fn($b) => round($b['y'] + 2, 3), $boxes)));
+        $this->assertEqualsWithDelta([$ys[0], $ys[0] - 20, $ys[0] - 60], $ys, 0.01);
+        // The block is four lines tall
+        $this->assertEqualsWithDelta($ys[0] - 80, $this->textStart($doc, 'After')[1], 0.5);
+    }
+
+    public function testBrInATableCellStartsANewLine()
+    {
+        $doc    = Parser::parseString('<table><tr><td>one<br>two</td></tr></table>')->process();
+        $stream = $doc->getPage(1)->getTextStreams()[0];
+        $boxes  = $stream->getRunBoxes(array_keys($stream->getTextStreams()), $doc->getFonts());
+        $this->assertCount(2, array_unique(array_column($boxes, 'y')));
+    }
+
+    /**
+     * Every string drawn on each page, as [page, baseline, text], in drawing order - from the text streams'
+     * own operators, so a line drawn below the page or twice shows up
+     */
+    protected function drawnStrings(Document $doc): array
+    {
+        $refs = [];
+        foreach (array_keys($doc->getFonts()) as $i => $name) {
+            $refs[$name] = 'F' . ($i + 1) . ' 0 R';
+        }
+        $drawn = [];
+        for ($p = 1; $p <= $doc->getNumberOfPages(); $p++) {
+            foreach ($doc->getPage($p)->getTextStreams() as $stream) {
+                $y = null;
+                foreach (explode("\n", (clone $stream)->getStream($doc->getFonts(), $refs)) as $op) {
+                    if (preg_match('/ (\S+) Tm$/', $op, $m)) {
+                        $y = (float)$m[1];
+                    } else if (preg_match('/^\s*\S+ (\S+) Td$/', $op, $m)) {
+                        $y += (float)$m[1];
+                    } else if (preg_match('/^\s*\((.*)\)Tj$/', $op, $m)) {
+                        $drawn[] = [$p, round($y, 3), stripslashes($m[1])];
+                    }
+                }
+            }
+        }
+        return $drawn;
+    }
+
+    /**
+     * Each drawn line as [page, baseline, text], strings on one baseline joined
+     */
+    protected function drawnLines(Document $doc): array
+    {
+        $lines = [];
+        foreach ($this->drawnStrings($doc) as [$page, $y, $text]) {
+            $key = $page . '|' . $y;
+            if (!isset($lines[$key])) {
+                $lines[$key] = [$page, $y, ''];
+            }
+            $lines[$key][2] .= $text;
+        }
+        return array_map(fn($l) => [$l[0], $l[1], trim($l[2])], array_values($lines));
+    }
+
+    protected static function numberedLines(int $count, string $prefix = 'line '): array
+    {
+        return array_map(fn($i) => $prefix . $i, range(1, $count));
+    }
+
+    public function testLongPreContinuesOnTheNextPage()
+    {
+        $doc   = Parser::parseString('<pre>' . implode("\n", self::numberedLines(80)) . '</pre><p>After</p>')->process();
+        $lines = $this->drawnLines($doc);
+        $text  = array_column($lines, 2);
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        $this->assertSame([...self::numberedLines(80), 'After'], $text);
+        foreach ($lines as [$page, $y, $line]) {
+            $this->assertGreaterThan(60, $y, $line . ' on page ' . $page);
+        }
+        // Each continuation page starts at the top: 712 - half leading (1.5) - font size (10)
+        for ($i = 1; $i < count($lines); $i++) {
+            if ($lines[$i][0] != $lines[$i - 1][0]) {
+                $this->assertEqualsWithDelta(700.5, $lines[$i][1], 0.01, $lines[$i][2]);
+            } else {
+                $this->assertLessThan($lines[$i - 1][1], $lines[$i][1], $lines[$i][2]);
+            }
+        }
+    }
+
+    public function testPreBoxContinuesAcrossPages()
+    {
+        $doc = $this->cssDoc('pre { background-color: #eeeeee; padding: 6px; }',
+            '<pre>' . implode("\n", self::numberedLines(80)) . '</pre>');
+        $this->assertSame(self::numberedLines(80), array_column($this->drawnLines($doc), 2));
+        $pages = array_unique(array_column($this->drawnLines($doc), 0));
+        $this->assertGreaterThan(1, count($pages));
+        foreach ($pages as $page) {
+            $paths = $doc->getPage($page)->getBackgroundPaths();
+            $this->assertCount(1, $paths, 'page ' . $page);
+            [$bottom, $top] = $this->rectSpan($paths[0]);
+            $this->assertGreaterThanOrEqual(60, $bottom, 'page ' . $page);
+            $this->assertLessThanOrEqual(712, $top, 'page ' . $page);
+            // The text sets its own colour, so it isn't drawn in the box's
+            $refs = array_combine(array_keys($doc->getFonts()), array_map(fn($i) => 'F' . ($i + 1) . ' 0 R', array_keys(array_keys($doc->getFonts()))));
+            $this->assertStringContainsString('0 0 0 rg', (clone $doc->getPage($page)->getTextStreams()[0])->getStream($doc->getFonts(), $refs), 'page ' . $page);
+        }
+    }
+
+    public function testPreWithBlankLinesAndALongLineAcrossPages()
+    {
+        // Blank lines and a long wrapping line spread around where the page breaks (about line 50)
+        $source = self::numberedLines(80);
+        foreach ([44, 47, 49, 50, 51, 53] as $i) {
+            $source[$i] = '';
+        }
+        $source[48] = 'long ' . implode(' ', self::numberedLines(40, 'word'));
+        $doc   = Parser::parseString('<pre>' . implode("\n", $source) . '</pre>')->process();
+        $lines = $this->drawnLines($doc);
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        // Every non-blank line's words come out once, in order
+        $words = array_values(array_filter(explode(' ', implode(' ', array_column($lines, 2)))));
+        $this->assertSame(array_values(array_filter(explode(' ', implode(' ', $source)))), $words);
+        // Nothing below the margin, and each new page starts at its top
+        foreach ($lines as $i => [$page, $y]) {
+            $this->assertGreaterThan(60, $y);
+            if (($i > 0) && ($page != $lines[$i - 1][0])) {
+                $this->assertEqualsWithDelta(700.5, $y, 0.01);
+            }
+        }
+    }
+
+    public function testBrParagraphContinuesOnTheNextPage()
+    {
+        $source = self::numberedLines(80);
+        // 14.4pt lines: the page breaks after about line 45
+        $source[42] = '<a href="https://example.com/">' . $source[42];
+        $source[48] = $source[48] . '</a>';
+        $doc   = Parser::parseString('<p>' . implode('<br>', $source) . '</p>')->process();
+        $lines = $this->drawnLines($doc);
+        $this->assertSame(self::numberedLines(80), array_column($lines, 2));
+        $this->assertGreaterThan(1, $doc->getNumberOfPages());
+        foreach ($lines as [$page, $y, $line]) {
+            $this->assertGreaterThan(60, $y, $line);
+        }
+        // The link's lines straddle the break, and each page gets its own boxes
+        $linkPages = array_unique(array_map(fn($l) => $l[0], array_slice($lines, 42, 7)));
+        $this->assertCount(2, $linkPages);
+        foreach ($linkPages as $page) {
+            $this->assertNotEmpty($doc->getPage($page)->getAnnotations(), 'page ' . $page);
+        }
+    }
+
+    public function testNewLineTallerThanThePageDoesNotLoop()
+    {
+        $doc = Parser::parseString('<pre style="line-height: 1000px;">a' . "\n" . 'b</pre><p>After</p>')->process();
+        $this->assertGreaterThanOrEqual(1, $doc->getNumberOfPages());
+        $this->assertContains('After', array_column($this->drawnLines($doc), 2));
+    }
+
+    public function testImportantDeclarationsAreRead()
+    {
+        $html = new Parser();
+        $html->parseCss('p { font-size: 10px !important; line-height: 1.5 !important; color: #cc0000 !important; }');
+        $styles = $html->prepareNodeStyles('p');
+        $this->assertEquals(10, $styles['fontSize']);
+        $this->assertEqualsWithDelta(15, $styles['lineHeight'], 0.001);
+        $this->assertEquals([204, 0, 0], $styles['color']);
+    }
+
+    public function testRemLineHeightIsRelativeToTheDefaultFontSize()
+    {
+        // 1rem is the parser's default font size - 10 out of the box - whatever the element's own size
+        $html = new Parser();
+        $html->parseCss('p { font-size: 20px; line-height: 1.75rem; }');
+        $this->assertEqualsWithDelta(17.5, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+
+        $html = new Parser();
+        $html->setDefaultStyle('font-size', 16);
+        $html->parseCss('p { font-size: 20px; line-height: 1.75REM; }');
+        $this->assertEqualsWithDelta(28, $html->prepareNodeStyles('p')['lineHeight'], 0.001);
+        // Inherited as points, like em
+        $this->assertEqualsWithDelta(28, $html->prepareNodeStyles('span', [], $html->prepareNodeStyles('p'))['lineHeight'], 0.001);
+    }
+
+    public function testSetDefaultLineHeightInRem()
+    {
+        $html = new Parser();
+        $html->setDefaultStyle('font-size', 16);
+        $html->setDefaultStyle('line-height', '1.5rem');
+        $this->assertEqualsWithDelta(24, $html->prepareNodeStyles('span')['lineHeight'], 0.001);
     }
 
 }

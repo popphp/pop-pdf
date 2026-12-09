@@ -113,4 +113,19 @@ class PageTest extends TestCase
         $this->assertEquals(1, count($page->getFields()));
     }
 
+    public function testAddBackgroundPathAppendsOrInsertsAtPosition()
+    {
+        $page   = new Page(Page::LETTER);
+        $first  = new Page\Path();
+        $second = new Page\Path();
+        $under  = new Page\Path();
+        $this->assertFalse($page->hasBackgroundPaths());
+        $page->addBackgroundPath($first);
+        $page->addBackgroundPath($second);
+        $page->addBackgroundPath($under, 1);
+        $this->assertTrue($page->hasBackgroundPaths());
+        $this->assertSame([$first, $under, $second], $page->getBackgroundPaths());
+        $this->assertFalse($page->hasPaths());
+    }
+
 }

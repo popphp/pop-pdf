@@ -2337,4 +2337,126 @@ class CompilerTest extends TestCase
         return [$data, $chunks];
     }
 
+    public function testBackgroundPathsPaintBeforeImagesAndPaths()
+    {
+        $doc  = new Document();
+        $page = new Document\Page(Document\Page::LETTER);
+        $page->addImage(Document\Page\Image::createImageFromFile(__DIR__ . '/../tmp/images/logo-rgb.jpg'), 100, 100);
+        $page->addPath((new Document\Page\Path())->drawRectangle(11, 11, 11, 11));
+        $page->addBackgroundPath((new Document\Page\Path())->drawRectangle(22, 22, 22, 22));
+        $doc->addPage($page);
+        $compiler = new Compiler();
+        $compiler->finalize($doc);
+        $output = $compiler->getOutput();
+        $background = strpos($output, '22 22 re');
+        $this->assertNotFalse($background);
+        $this->assertLessThan(strpos($output, ' Do'), $background);
+        $this->assertLessThan(strpos($output, '11 11 re'), $background);
+    }
+
+    private function compileWithBookmarks(Document $doc): string
+    {
+        $compiler = new Compiler();
+        $compiler->finalize($doc);
+        return $compiler->getOutput();
+    }
+
+    private function twoPageDocument(): Document
+    {
+        $doc = new Document();
+        $doc->addPage(new Page(Page::LETTER));
+        $doc->addPage(new Page(Page::LETTER));
+        return $doc;
+    }
+
+    public function testNoBookmarksWritesNoOutline()
+    {
+        $output = $this->compileWithBookmarks($this->twoPageDocument());
+        $this->assertStringNotContainsString('/Outlines', $output);
+        $this->assertStringNotContainsString('/PageMode', $output);
+    }
+
+    public function testBookmarksWriteOutlineTree()
+    {
+        $doc     = $this->twoPageDocument();
+        $section = new Document\Bookmark('Section', 1, 700);
+        $section->addChild(new Document\Bookmark('Child', 2));
+        $doc->addBookmark($section);
+        $doc->addBookmark(new Document\Bookmark('Second', 2, 300));
+        $output = $this->compileWithBookmarks($doc);
+
+        $this->assertMatchesRegularExpression('/\/Outlines \d+ 0 R\/PageMode\/UseOutlines/', $output);
+        $this->assertMatchesRegularExpression('/\/Type\/Outlines\/First \d+ 0 R\/Last \d+ 0 R\/Count 3/', $output);
+        $this->assertStringContainsString('/Title (Section)', $output);
+        $this->assertStringContainsString('/Title (Child)', $output);
+        $this->assertMatchesRegularExpression('/\/Title \(Section\).*\/Next \d+ 0 R/s', $output);
+        $this->assertMatchesRegularExpression('/\/Title \(Section\).*\/First \d+ 0 R\/Last \d+ 0 R\/Count 1/s', $output);
+        $this->assertMatchesRegularExpression('/\/Dest\[\d+ 0 R\/XYZ 0 700 0\]/', $output);
+        $this->assertMatchesRegularExpression('/\/Dest\[\d+ 0 R\/XYZ 0 792 0\]/', $output); // null y: page top
+    }
+
+    public function testBookmarkOnMissingPageThrows()
+    {
+        $doc = $this->twoPageDocument();
+        $doc->addBookmark(new Document\Bookmark('Nowhere', 3));
+        $this->expectException(Exception::class);
+        $this->compileWithBookmarks($doc);
+    }
+
+    public function testUnicodeBookmarkTitleIsUtf16Hex()
+    {
+        $doc = $this->twoPageDocument();
+        $doc->addBookmark(new Document\Bookmark('Café', 1));
+        $output = $this->compileWithBookmarks($doc);
+        $this->assertStringContainsString('/TITLE <FEFF00430061006600E9>', strtoupper($output));
+    }
+
+    public function testBookmarkTitleWithParenthesesIsEscaped()
+    {
+        $doc = $this->twoPageDocument();
+        $doc->addBookmark(new Document\Bookmark('Setup (optional)', 1));
+        $this->assertStringContainsString('/Title (Setup \(optional\))', $this->compileWithBookmarks($doc));
+    }
+
+    public function testBookmarkTitleIsEncrypted()
+    {
+        $doc = $this->twoPageDocument();
+        $doc->setSecurity(new Document\Security('open-me', 'admin123'));
+        $doc->addBookmark(new Document\Bookmark('SecretTitle', 1));
+        $output = $this->compileWithBookmarks($doc);
+        $this->assertStringContainsString('/Outlines', $output);
+        $this->assertStringNotContainsString('SecretTitle', $output);
+    }
+
+    public function testBookmarksReplaceImportedOutline()
+    {
+        $first = $this->twoPageDocument();
+        $first->addBookmark(new Document\Bookmark('Old', 1));
+        $imported = Pdf\Pdf::importRawData($this->compileWithBookmarks($first));
+        $imported->addBookmark(new Document\Bookmark('New', 1));
+        $output = $this->compileWithBookmarks($imported);
+        $this->assertEquals(1, preg_match_all('/\/Outlines \d+ 0 R/', $output));
+        $this->assertEquals(1, preg_match_all('/\/PageMode/', $output));
+        $this->assertStringContainsString('/Title (New)', $output);
+    }
+
+    public function testSameBookmarkUsedTwiceThrows()
+    {
+        $doc = $this->twoPageDocument();
+        $a   = new Document\Bookmark('A', 1);
+        $doc->addBookmark($a)->addBookmark(new Document\Bookmark('X', 2))->addBookmark($a);
+        $this->expectException(Exception::class);
+        $this->compileWithBookmarks($doc);
+    }
+
+    public function testBookmarkThatIsItsOwnChildThrows()
+    {
+        $doc = $this->twoPageDocument();
+        $a   = new Document\Bookmark('A', 1);
+        $a->addChild($a);
+        $doc->addBookmark($a);
+        $this->expectException(Exception::class);
+        $this->compileWithBookmarks($doc);
+    }
+
 }

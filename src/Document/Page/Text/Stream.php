@@ -86,6 +86,12 @@ class Stream
     protected array $orphanIndex = [];
 
     /**
+     * Exact spacing - runs are joined exactly as given, with no space added between them
+     * @var bool
+     */
+    protected bool $exactSpacing = false;
+
+    /**
      * Constructor
      *
      * Instantiate a PDF text stream object.
@@ -149,6 +155,32 @@ class Stream
     {
         $this->edgeY = $edgeY;
         return $this;
+    }
+
+    /**
+     * Set exact spacing
+     *
+     * By default, a space is added after a run when the next run starts with a letter or a
+     * digit. With exact spacing, runs are joined exactly as given: a space is drawn only where
+     * the text has one, and one space where both runs have one ('X ' and ' B' draw 'X B')
+     *
+     * @param  bool $exactSpacing
+     * @return Stream
+     */
+    public function setExactSpacing(bool $exactSpacing = true): Stream
+    {
+        $this->exactSpacing = $exactSpacing;
+        return $this;
+    }
+
+    /**
+     * Is exact spacing
+     *
+     * @return bool
+     */
+    public function isExactSpacing(): bool
+    {
+        return $this->exactSpacing;
     }
 
     /**
@@ -238,17 +270,22 @@ class Stream
     /**
      * Add text to the stream
      *
+     * A preformatted run (e.g. 'white-space: pre' text) is drawn exactly as it is - no
+     * space is added between it and the run after it
+     *
      * @param  string         $string
      * @param  int|float|null $y
      * @param  bool           $newLine
+     * @param  bool           $preformatted
      * @return Stream
      */
-    public function addText(string $string, int|float|null $y = null, bool $newLine = false): Stream
+    public function addText(string $string, int|float|null $y = null, bool $newLine = false, bool $preformatted = false): Stream
     {
         $this->streams[] = [
-            'string'  => $string,
-            'y'       => $y,
-            'newLine' => $newLine,
+            'string'       => $string,
+            'y'            => $y,
+            'newLine'      => $newLine,
+            'preformatted' => $preformatted,
         ];
 
         return $this;
@@ -353,26 +390,47 @@ class Stream
             }
         }
 
+        $firstString      = null;
         $firstStringWidth = null;
         if (count($this->streams) == 1) {
-            $fontName         = $this->styles[0]['font'];
+            // A continuation stream (getOrphanStream()) keeps its runs' original
+            // keys, so its one run isn't always at key 0 - and its style is the
+            // last one set at or before that key
+            $key = array_key_first($this->streams);
+            foreach ($this->styles as $i => $keyStyle) {
+                if ($i > $key) {
+                    break;
+                }
+                if (!empty($keyStyle['font'])) {
+                    $fontName = $keyStyle['font'];
+                }
+                if (!empty($keyStyle['size'])) {
+                    $fontSize = $keyStyle['size'];
+                }
+            }
             $fontReference    = substr($fontReferences[$fontName], 0, strpos($fontReferences[$fontName], ' '));
-            $fontSize         = (!empty($this->styles[0]['size'])) ? $this->styles[0]['size'] : $fontSize;
             $curFont          = $fonts[$fontName] ?? null;
-            $firstStringWidth = $curFont->getStringWidth($this->streams[0]['string'], $fontSize);
+            $firstString      = $this->streams[$key]['string'];
+            // With exact spacing, a lone run's leading and trailing spaces draw nothing
+            if ($this->exactSpacing && empty($this->streams[$key]['preformatted'])) {
+                $firstString = trim($firstString, ' ');
+            }
+            $firstStringWidth = $curFont->getStringWidth($firstString, $fontSize);
         }
 
-        if (($firstStringWidth !== null) && isset($style['align']) && ($style['align'] == 'center') && ($firstStringWidth <= $this->edgeX - $this->startX)) {
+        // A lone run on a new line goes through the loop below, which moves down and stops at edgeY as hasOrphans() does
+        if (($firstStringWidth !== null) && isset($style['align']) && ($style['align'] == 'center') && ($firstStringWidth <= $this->edgeX - $this->startX)
+            && empty($this->streams[array_key_first($this->streams)]['newLine'])) {
             $centerX = ($this->currentX + $this->edgeX - $this->startX - $firstStringWidth) / 2;
             $stream  = "\nBT\n    {$fontReference} {$fontSize} Tf\n    1 0 0 1 {$centerX} {$this->currentY} Tm\n    0 Tc 0 Tw 0 Tr\n";
             $stream .= "    {$fontReference} {$fontSize} Tf\n";
             if (($curFont instanceof Font) && $curFont->isCid()) {
-                $stream .= "    <" . $curFont->stringToGidHex($this->streams[0]['string']) . ">Tj\n";
+                $stream .= "    <" . $curFont->stringToGidHex($firstString) . ">Tj\n";
             } else if (($curFont instanceof Font) && $curFont->isStandard()) {
-                $curFont->requireGlyphCoverage($this->streams[0]['string']);
-                $stream .= "    (" . $this->encodeStandard($this->streams[0]['string'], $curFont) . ")Tj\n";
+                $curFont->requireGlyphCoverage($firstString);
+                $stream .= "    (" . $this->encodeStandard($firstString, $curFont) . ")Tj\n";
             } else {
-                $stream .= "    (" . Text::escape($this->streams[0]['string']) . ")Tj\n";
+                $stream .= "    (" . Text::escape($firstString) . ")Tj\n";
             }
         } else {
             $stream  = "\nBT\n    {$fontReference} {$fontSize} Tf\n    1 0 0 1 {$this->currentX} {$this->currentY} Tm\n    0 Tc 0 Tw 0 Tr\n";
@@ -391,14 +449,23 @@ class Stream
 
                 if ($str['newLine']) {
                     $nextY             = ($str['y'] !== null) ? $str['y'] : $fontSize;
-                    $stream           .= "    0 -" . $nextY . " Td\n";
                     $this->currentX    = $this->startX;
                     $this->currentY   -= $nextY;
+                    // A new line at or past the bottom edge isn't drawn - the stream stops before it, as at a wrap
+                    if (($this->edgeY !== null) && ($this->currentY <= $this->edgeY)) {
+                        $this->orphanIndex = [$i, 0];
+                        break;
+                    }
+                    $stream           .= "    0 -" . $nextY . " Td\n";
                 }
 
                 $curString = explode(' ', $str['string']);
 
                 foreach ($curString as $j => $string) {
+                    // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                    if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                        continue;
+                    }
                     $newX = $this->currentX + $curFont->getStringWidth($string, $fontSize);
                     if ($this->overflowsEdgeX($this->currentX, $newX)) {
                         $nextY             = ($str['y'] !== null) ? $str['y'] : $fontSize;
@@ -411,8 +478,9 @@ class Stream
                     }
 
                     if (!isset($curString[$j + 1])) {
-                        if (isset($this->streams[$i + 1]) &&
-                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
+                        if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                            ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
+                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
                             $string .= ' ';
                         }
                     } else {
@@ -494,6 +562,10 @@ class Stream
             $curString = explode(' ', $str['string']);
 
             foreach ($curString as $j => $string) {
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    continue;
+                }
                 $newX = ($curFont !== null) ? $currentX + $curFont->getStringWidth($string, $fontSize) : $currentX;
 
                 if ($this->overflowsEdgeX($currentX, $newX)) {
@@ -502,8 +574,9 @@ class Stream
                 }
 
                 if (!isset($curString[$j + 1])) {
-                    if (isset($this->streams[$i + 1]) &&
-                        preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
+                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
+                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
                         $string .= ' ';
                     }
                 } else {
@@ -520,6 +593,130 @@ class Stream
     }
 
     /**
+     * Get where the given runs land on the page, line by line - one box per line segment
+     * they occupy, in order, as ['x', 'y', 'width', 'height'] with 'y' the box's bottom
+     *
+     * The runs are laid out as getStream() draws them: wrapped at edgeX, on a new line for
+     * a 'newLine' run, joined with a space unless preformatted, and stopping where the
+     * stream stops at edgeY. Each box runs from 20% of the font size below the baseline
+     * to 80% above it. Alignment isn't applied - the layout is left-aligned.
+     *
+     * @param  array $keys   run keys, as in getTextStreams()
+     * @param  array $fonts
+     * @return array
+     */
+    public function getRunBoxes(array $keys, array $fonts): array
+    {
+        $currentX = $this->startX;
+        $currentY = $this->startY;
+        $fontSize = null;
+        $curFont  = null;
+        $boxes    = [];
+        $box      = null;
+
+        foreach ($this->styles as $style) {
+            if (!empty($style['font'])) {
+                $curFont = $fonts[$style['font']] ?? null;
+            }
+            if (($fontSize === null) && !empty($style['size'])) {
+                $fontSize = $style['size'];
+            }
+        }
+
+        foreach ($this->streams as $i => $str) {
+            if (isset($this->styles[$i]) && !empty($this->styles[$i]['font'])) {
+                $fontSize = (!empty($this->styles[$i]['size'])) ? $this->styles[$i]['size'] : $fontSize;
+                $curFont  = $fonts[$this->styles[$i]['font']] ?? null;
+            }
+
+            if ($str['newLine']) {
+                $box       = $this->closeRunBox($boxes, $box);
+                $currentX  = $this->startX;
+                $currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
+                // The stream stops before a new line at or past edgeY, as getStream() does
+                if (($this->edgeY !== null) && ($currentY <= $this->edgeY)) {
+                    break;
+                }
+            }
+
+            $inRun     = in_array($i, $keys, true);
+            $curString = explode(' ', $str['string']);
+
+            if (!$inRun) {
+                $box = $this->closeRunBox($boxes, $box);
+            }
+
+            foreach ($curString as $j => $string) {
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    continue;
+                }
+                $width = ($curFont !== null) ? $curFont->getStringWidth($string, $fontSize) : 0;
+
+                if ($this->overflowsEdgeX($currentX, $currentX + $width)) {
+                    $box       = $this->closeRunBox($boxes, $box);
+                    $currentX  = $this->startX;
+                    $currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
+                    if (($this->edgeY !== null) && ($currentY <= $this->edgeY)) {
+                        return $boxes;
+                    }
+                }
+
+                if ($inRun && ($string !== '')) {
+                    if ($box === null) {
+                        $box = ['x' => $currentX, 'right' => $currentX + $width, 'baseline' => $currentY, 'size' => $fontSize];
+                    } else {
+                        $box['right'] = $currentX + $width;
+                        $box['size']  = max($box['size'], $fontSize);
+                    }
+                }
+
+                if (!isset($curString[$j + 1])) {
+                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
+                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
+                        $string .= ' ';
+                    }
+                } else {
+                    $string .= ' ';
+                }
+
+                if ($curFont !== null) {
+                    $currentX += $curFont->getStringWidth($string, $fontSize);
+                }
+            }
+            // The stream stops drawing at a line start past edgeY, as getStream() does
+            if (($this->edgeY !== null) && ($currentY <= $this->edgeY) && ($currentX == $this->startX)) {
+                break;
+            }
+        }
+
+        $this->closeRunBox($boxes, $box);
+
+        return $boxes;
+    }
+
+    /**
+     * Close an open run box, adding it to the boxes - returns null, the box that's open next
+     *
+     * @param  array  $boxes
+     * @param  ?array $box
+     * @return null
+     */
+    protected function closeRunBox(array &$boxes, ?array $box): null
+    {
+        if ($box !== null) {
+            $boxes[] = [
+                'x'      => $box['x'],
+                'y'      => $box['baseline'] - (0.2 * $box['size']),
+                'width'  => $box['right'] - $box['x'],
+                'height' => $box['size']
+            ];
+        }
+        return null;
+    }
+
+    /**
      * Resume stream from orphaned index
      *
      * @return Stream
@@ -532,6 +729,21 @@ class Stream
         if ($this->orphanIndex[1] > 0) {
             $strings = array_slice(explode(' ', $this->streams[$this->orphanIndex[0]]['string']), $this->orphanIndex[1], null, true);
             $this->streams[$this->orphanIndex[0]]['string'] = implode(' ', $strings);
+        }
+
+        // The line break the resumed run stood for happened on the previous page
+        $this->streams[$this->orphanIndex[0]]['newLine'] = false;
+
+        // The resumed run carries the style in effect there, so the continuation sets its own font and colour
+        $style = [];
+        foreach ($this->styles as $i => $keyStyle) {
+            if ($i > $this->orphanIndex[0]) {
+                break;
+            }
+            $style = array_merge($style, array_filter($keyStyle, fn($value) => !empty($value)));
+        }
+        if (!empty($style)) {
+            $this->styles[$this->orphanIndex[0]] = $style;
         }
 
         $this->orphanIndex = [];
@@ -569,9 +781,23 @@ class Stream
                 $curFont  = $fonts[$fontName] ?? null;
             }
 
+            // A run on a new line moves down a line - at or past edgeY, the stream stops before it
+            if ($str['newLine']) {
+                $this->currentX  = $this->startX;
+                $this->currentY -= ($str['y'] !== null) ? $str['y'] : $fontSize;
+                if (($this->edgeY !== null) && ($this->currentY <= $this->edgeY)) {
+                    $this->orphanIndex = [$i, 0];
+                    break;
+                }
+            }
+
             $curString = explode(' ', $str['string']);
 
             foreach ($curString as $j => $string) {
+                // With exact spacing, an empty word (a run's leading or trailing space) draws nothing
+                if ($this->exactSpacing && ($string === '') && empty($str['preformatted'])) {
+                    continue;
+                }
                 $newX = ($curFont !== null) ? $this->currentX + $curFont->getStringWidth($string, $fontSize) : $this->currentX;
 
                 if ($this->overflowsEdgeX($this->currentX, $newX)) {
@@ -584,8 +810,9 @@ class Stream
                 }
 
                 if (!isset($curString[$j + 1])) {
-                    if (isset($this->streams[$i + 1]) &&
-                        preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1))) {
+                    if (isset($this->streams[$i + 1]) && empty($str['preformatted']) &&
+                        ($this->exactSpacing ? str_starts_with($this->streams[$i + 1]['string'], ' ') :
+                            preg_match('/[a-zA-Z0-9]/', substr($this->streams[$i + 1]['string'], 0, 1)))) {
                         $string .= ' ';
                     }
                 } else {

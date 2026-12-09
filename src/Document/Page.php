@@ -217,6 +217,24 @@ class Page extends AbstractPage
     }
 
     /**
+     * Add a background path to the Pdf page - painted under the page's images,
+     * paths and text, in the order of the page's background paths
+     *
+     * @param  Page\Path $path
+     * @param  ?int      $position  where among the background paths to insert it - null appends
+     * @return Page
+     */
+    public function addBackgroundPath(Page\Path $path, ?int $position = null): Page
+    {
+        if ($position === null) {
+            $this->backgroundPaths[] = $path;
+        } else {
+            array_splice($this->backgroundPaths, $position, 0, [$path]);
+        }
+        return $this;
+    }
+
+    /**
      * Add a form to the Pdf page
      *
      * @param  Page\Field\AbstractField $field

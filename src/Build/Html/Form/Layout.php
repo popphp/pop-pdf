@@ -176,6 +176,10 @@ class Layout
                 $currentY  = $parser->newPage();
                 $consumedY = 0;
             }
+            // A list item's marker goes beside the first thing drawn, on its page
+            $parser->drawPendingMarker($currentY - $styles['fontSize']);
+            // A link target on the form, or before it, lands on its first line too
+            $parser->recordPendingTargets((int) $currentY);
             $parser->getPage()->addText(new Document\Page\Text($line, $styles['fontSize']), $styles['currentFont'], $x, (int) round($currentY - $styles['fontSize']));
             $consumedY += $styles['lineHeight'];
             $currentY  -= $styles['lineHeight'];
@@ -201,6 +205,8 @@ class Layout
         $styles     = $parser->prepareNodeStyles($node->getNodeName(), $node->getAttributes());
         $fontObject = $parser->document()->getFont($styles['currentFont']);
         $wrapLength = $parser->getPage()->getWidth() - $parser->getPageRightMargin() - $x;
+        // Whitespace from HTML source formatting, newlines included, is one space
+        $text       = (string) preg_replace('/[ \t\r\n\f]+/', ' ', $text);
         $lines      = $parser->getStringLines($text, $styles['fontSize'], (int) $wrapLength, $fontObject);
 
         return [$lines, $styles];
@@ -289,6 +295,14 @@ class Layout
             $currentY  = $parser->newPage();
             $consumedY = 0;
         }
+
+        // A list item's marker goes beside the first thing drawn, on its page
+        $marker = $parser->getPendingMarker();
+        if ($marker !== null) {
+            $parser->drawPendingMarker($currentY - $marker['fontSize']);
+        }
+        // A link target on the form, or before it, lands on its first field too
+        $parser->recordPendingTargets((int) $currentY);
 
         $field->setWidth((int) $width)->setHeight((int) $height);
         $parser->getPage()->addField($field, $formName, $x, (int) round($currentY - $height));

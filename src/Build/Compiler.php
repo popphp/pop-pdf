@@ -162,6 +162,10 @@ class Compiler extends AbstractCompiler
                 $pageObject->addFontReference($fontReference);
             }
 
+            // Prepare background path objects, under everything else
+            if ($page->hasBackgroundPaths()) {
+                $this->preparePaths($page->getBackgroundPaths(), $pageObject);
+            }
             // Prepare image objects
             if ($page->hasImages()) {
                 $this->prepareImages($page->getImages(), $pageObject);
@@ -211,6 +215,11 @@ class Compiler extends AbstractCompiler
         // If the document has forms, its own or imported
         if ($document->hasForms() || $document->hasImportedForms()) {
             $this->prepareForms();
+        }
+
+        // If the document has bookmarks, after the pages have been set
+        if ($document->hasBookmarks()) {
+            $this->prepareBookmarks($fileKey, $algorithm);
         }
 
         // Compute each object's byte offset keyed by its real object number
@@ -1365,6 +1374,166 @@ class Compiler extends AbstractCompiler
             $this->addObject($i, $acroForm);
         }
         $this->root->setFormReferences($i . ' 0 R');
+    }
+
+    /**
+     * Prepare the bookmark outline - one outline root object, then one object per
+     * bookmark, numbered depth-first, each before its children
+     *
+     * @param  ?string $fileKey
+     * @param  ?string $algorithm
+     * @throws Exception
+     * @return void
+     */
+    protected function prepareBookmarks(?string $fileKey, ?string $algorithm): void
+    {
+        $bookmarks = $this->document->getBookmarks();
+        $outlineI  = $this->lastIndex() + 1;
+        $indices   = [];
+        $next      = $outlineI + 1;
+        $this->numberBookmarks($bookmarks, $indices, $next);
+
+        $first = $indices[spl_object_id($bookmarks[0])];
+        $last  = $indices[spl_object_id($bookmarks[count($bookmarks) - 1])];
+        $count = count($bookmarks) + array_sum(array_map(fn($bookmark) => $this->countBookmarks($bookmark), $bookmarks));
+
+        $outline = new PdfObject\StreamObject($outlineI);
+        $outline->setDefinition("<</Type/Outlines/First {$first} 0 R/Last {$last} 0 R/Count {$count}>>");
+        $this->addObject($outlineI, $outline);
+
+        $this->writeBookmarks($bookmarks, $outlineI, $indices, $fileKey, $algorithm);
+        $this->root->setOutlineReference($outlineI . ' 0 R');
+    }
+
+    /**
+     * Give each bookmark its object index, depth-first, each before its children
+     *
+     * A bookmark is one entry in the outline, so the same Bookmark object can't
+     * appear in it twice - including as its own descendant
+     *
+     * @param  array $bookmarks
+     * @param  array $indices
+     * @param  int   $next
+     * @throws Exception
+     * @return void
+     */
+    protected function numberBookmarks(array $bookmarks, array &$indices, int &$next): void
+    {
+        foreach ($bookmarks as $bookmark) {
+            if (isset($indices[spl_object_id($bookmark)])) {
+                throw new Exception(
+                    "Error: The bookmark '" . $bookmark->getTitle() . "' is used more than once. Create a separate bookmark for each entry."
+                );
+            }
+            $indices[spl_object_id($bookmark)] = $next++;
+            $this->numberBookmarks($bookmark->getChildren(), $indices, $next);
+        }
+    }
+
+    /**
+     * Count a bookmark's descendants - every bookmark is shown expanded, so all of them
+     *
+     * @param  Document\Bookmark $bookmark
+     * @return int
+     */
+    protected function countBookmarks(Document\Bookmark $bookmark): int
+    {
+        $count = 0;
+        foreach ($bookmark->getChildren() as $child) {
+            $count += 1 + $this->countBookmarks($child);
+        }
+        return $count;
+    }
+
+    /**
+     * Write one level of bookmarks, with their links to their parent and siblings, then their children
+     *
+     * @param  array   $bookmarks
+     * @param  int     $parentIndex
+     * @param  array   $indices
+     * @param  ?string $fileKey
+     * @param  ?string $algorithm
+     * @throws Exception
+     * @return void
+     */
+    protected function writeBookmarks(array $bookmarks, int $parentIndex, array $indices, ?string $fileKey, ?string $algorithm): void
+    {
+        $kids = $this->parent->getKids();
+
+        foreach ($bookmarks as $k => $bookmark) {
+            $i = $indices[spl_object_id($bookmark)];
+
+            if (!isset($kids[$bookmark->getPage() - 1])) {
+                throw new Exception(
+                    "Error: The bookmark '" . $bookmark->getTitle() . "' targets page " . $bookmark->getPage() . ", which doesn't exist."
+                );
+            }
+            $pageIndex = $kids[$bookmark->getPage() - 1];
+            $y         = $bookmark->getY() ?? $this->getPageHeight($pageIndex);
+
+            $definition = '<</Title ' . $this->bookmarkTitle($bookmark->getTitle(), $this->stringEncryptor($fileKey, $algorithm, $i)) .
+                "/Parent {$parentIndex} 0 R";
+            if (isset($bookmarks[$k - 1])) {
+                $definition .= '/Prev ' . $indices[spl_object_id($bookmarks[$k - 1])] . ' 0 R';
+            }
+            if (isset($bookmarks[$k + 1])) {
+                $definition .= '/Next ' . $indices[spl_object_id($bookmarks[$k + 1])] . ' 0 R';
+            }
+            if ($bookmark->hasChildren()) {
+                $children    = $bookmark->getChildren();
+                $definition .= '/First ' . $indices[spl_object_id($children[0])] . ' 0 R' .
+                    '/Last ' . $indices[spl_object_id($children[count($children) - 1])] . ' 0 R' .
+                    '/Count ' . $this->countBookmarks($bookmark);
+            }
+            $definition .= "/Dest[{$pageIndex} 0 R/XYZ 0 {$y} 0]>>";
+
+            $object = new PdfObject\StreamObject($i);
+            $object->setDefinition($definition);
+            $this->addObject($i, $object);
+
+            $this->writeBookmarks($bookmark->getChildren(), $i, $indices, $fileKey, $algorithm);
+        }
+    }
+
+    /**
+     * Get a bookmark title as a PDF string - a literal string for printable ASCII, and
+     * UTF-16BE with a byte-order mark, as a hex string, for anything else; encrypted,
+     * as a hex string, when the document is encrypted
+     *
+     * @param  string    $title
+     * @param  ?callable $encryptor
+     * @return string
+     */
+    protected function bookmarkTitle(string $title, ?callable $encryptor): string
+    {
+        $isAscii = (bool)preg_match('/^[\x20-\x7E]*$/', $title);
+        $bytes   = ($isAscii) ? $title : "\xFE\xFF" . mb_convert_encoding($title, 'UTF-16BE', 'UTF-8');
+
+        if ($encryptor !== null) {
+            return '<' . strtoupper(bin2hex($encryptor($bytes))) . '>';
+        }
+
+        return ($isAscii) ? '(' . Text::escape($title) . ')' : '<' . strtoupper(bin2hex($bytes)) . '>';
+    }
+
+    /**
+     * Get the height of a page from its object - the top of the page, for a bookmark with no height
+     *
+     * @param  int $pageIndex
+     * @return int|float
+     */
+    protected function getPageHeight(int $pageIndex): int|float
+    {
+        $object = $this->objects[$pageIndex] ?? null;
+        if ($object instanceof PdfObject\PageObject) {
+            return $object->getHeight();
+        }
+        // An imported page's object is kept as it was - read its media box
+        $matches = [];
+        if (($object !== null) && preg_match('/\/MediaBox\s*\[\s*[\d.\-]+\s+[\d.\-]+\s+[\d.\-]+\s+([\d.\-]+)/', (string)$object, $matches)) {
+            return (float)$matches[1];
+        }
+        return 0;
     }
 
     /**

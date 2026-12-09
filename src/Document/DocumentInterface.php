@@ -200,6 +200,28 @@ interface DocumentInterface
     public function addForm(Form $form): DocumentInterface;
 
     /**
+     * Add a top-level bookmark to the document
+     *
+     * @param  Bookmark $bookmark
+     * @return DocumentInterface
+     */
+    public function addBookmark(Bookmark $bookmark): DocumentInterface;
+
+    /**
+     * Get the document's top-level bookmarks
+     *
+     * @return array
+     */
+    public function getBookmarks(): array;
+
+    /**
+     * Determine if the document has bookmarks
+     *
+     * @return bool
+     */
+    public function hasBookmarks(): bool;
+
+    /**
      * Set the compression
      *
      * @param  bool $compression
